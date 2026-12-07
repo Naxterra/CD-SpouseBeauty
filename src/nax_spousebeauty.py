@@ -1,4 +1,7 @@
-"""Nax-SpouseBeauty CLI: Photorealistic 4K female texture & beauty patcher for Crimson Desert.
+"""Nax-SpouseBeauty CLI: Photorealistic female texture & beauty patcher for Crimson Desert.
+
+Patches female face and body DDS textures in-place at exact vanilla byte lengths so
+0009/0.pamt and meta/0.papgt stay 100% byte-for-byte vanilla (zero integrity errors).
 
 Usage:
     python src/nax_spousebeauty.py --game-dir "E:\\Steam\\steamapps\\common\\Crimson Desert" --install
@@ -12,7 +15,6 @@ import argparse
 import concurrent.futures
 import json
 import os
-import struct
 import sys
 import tempfile
 import time
@@ -29,7 +31,13 @@ from enhance_textures import (
     find_texconv,
 )
 from pamt import FileEntry, PamtArchive
-from patcher import STATE_FILENAME, ReplacementSpec, apply_patch, uninstall_patch
+from patcher import (
+    BACKUP_BIN_FILENAME,
+    STATE_FILENAME,
+    ReplacementSpec,
+    apply_inplace_patch,
+    uninstall_inplace_patch,
+)
 
 
 def is_target_female_face_diffuse(name: str) -> bool:
@@ -37,12 +45,10 @@ def is_target_female_face_diffuse(name: str) -> bool:
     nl = name.lower()
     if "phw_00_head" not in nl:
         return False
-    # Exclude non-diffuse maps by suffix or keyword
     if any(nl.endswith(s) for s in ("_n", "_sp", "_m", "_alpha", "_disp", "_f")):
         return False
     if any(k in nl for k in ("makeup", "eyebrow", "wrinkle", "_old_")):
         return False
-    # Never touch male assets
     if "phm" in nl or "nhm" in nl:
         return False
     return True
@@ -83,15 +89,11 @@ def is_target_female_body_normal(name: str) -> bool:
 
 
 def discover_target_textures(arc: PamtArchive) -> List[Tuple[FileEntry, str]]:
-    """Return list of (FileEntry, kind) for all uncompressed RAW target female textures.
-
-    kind is one of: 'face_diffuse', 'face_normal', 'body_diffuse', 'body_normal'.
-    """
+    """Return list of (FileEntry, kind) for all uncompressed RAW target female textures."""
     results: List[Tuple[FileEntry, str]] = []
     for entry in arc.list_folder("character/texture"):
         if entry.ext.lower() != ".dds":
             continue
-        # Only process raw uncompressed DDS entries (csz == usz)
         if entry.compressed_size != entry.uncompressed_size:
             continue
         if is_target_female_face_diffuse(entry.name):
@@ -122,10 +124,10 @@ def _detect_dds_format(dds_bytes: bytes) -> str:
 
 
 def _process_one_texture(
-    args: Tuple[str, str, bytes, str, int, str, str]
+    args: Tuple[str, str, bytes, str, str, str]
 ) -> Tuple[str, bytes]:
-    """Worker: decode vanilla DDS -> enhance -> encode legacy DDS -> return (vfs_path, dds_bytes)."""
-    vfs_path, name, vanilla_dds, kind, upscale, work_dir, texconv = args
+    """Worker: decode vanilla DDS -> supersample enhance -> encode exact-size legacy DDS."""
+    vfs_path, name, vanilla_dds, kind, work_dir, texconv = args
     fmt = _detect_dds_format(vanilla_dds)
 
     in_dds = os.path.join(work_dir, f"{name}_in.dds")
@@ -137,16 +139,25 @@ def _process_one_texture(
     if bgr is None:
         raise RuntimeError(f"Failed to read decoded PNG: {in_png}")
 
+    orig_h, orig_w = bgr.shape[:2]
+
+    # Enhance at 2x supersampled internal resolution, then downsample cleanly to exact vanilla
+    # dimensions so in-place DDS byte size matches 100% while preserving crisp micro-detail.
     if kind == "face_diffuse":
-        out_bgr = enhance_face_diffuse(bgr, upscale=upscale)
+        hi = enhance_face_diffuse(bgr, upscale=2)
     elif kind == "face_normal":
-        out_bgr = enhance_face_normal(bgr, upscale=upscale)
+        hi = enhance_face_normal(bgr, upscale=1)
     elif kind == "body_diffuse":
-        out_bgr = enhance_body_diffuse(bgr, upscale=upscale)
+        hi = enhance_body_diffuse(bgr, upscale=1)
     elif kind == "body_normal":
-        out_bgr = enhance_face_normal(bgr, upscale=upscale)
+        hi = enhance_face_normal(bgr, upscale=1)
     else:
         raise ValueError(f"Unknown texture kind: {kind}")
+
+    if hi.shape[0] != orig_h or hi.shape[1] != orig_w:
+        out_bgr = cv2.resize(hi, (orig_w, orig_h), interpolation=cv2.INTER_AREA)
+    else:
+        out_bgr = hi
 
     out_png = os.path.join(work_dir, f"{name}.png")
     cv2.imwrite(out_png, out_bgr)
@@ -154,7 +165,11 @@ def _process_one_texture(
     with open(out_dds_path, "rb") as f:
         dds_bytes = f.read()
 
-    # Clean up intermediate temp files immediately to keep disk usage tiny
+    if len(dds_bytes) != len(vanilla_dds):
+        raise RuntimeError(
+            f"Encoded DDS size mismatch for {vfs_path}: got {len(dds_bytes)}, expected {len(vanilla_dds)}"
+        )
+
     for p in (in_dds, in_png, out_png, out_dds_path):
         try:
             os.remove(p)
@@ -164,18 +179,25 @@ def _process_one_texture(
     return vfs_path, dds_bytes
 
 
-def run_install(game_dir: str, upscale: int = 2, workers: int = 4, limit: int = 0) -> None:
+def _read_vanilla_bytes(group_dir: str, arc: PamtArchive, entry: FileEntry) -> bytes:
+    """Read pristine vanilla bytes for an entry (from undo backup if already installed)."""
+    state_path = os.path.join(group_dir, STATE_FILENAME)
+    backup_bin_path = os.path.join(group_dir, BACKUP_BIN_FILENAME)
+    if os.path.isfile(state_path) and os.path.isfile(backup_bin_path):
+        with open(state_path, "r", encoding="utf-8") as f:
+            state = json.load(f)
+        for item in state.get("entries", []):
+            if item["vfs_path"].lower() == entry.full_path.lower():
+                with open(backup_bin_path, "rb") as bf:
+                    bf.seek(item["backup_offset"])
+                    return bf.read(item["size"])
+    return arc.read_uncompressed_dds(entry)
+
+
+def run_install(game_dir: str, workers: int = 6, limit: int = 0) -> None:
     group_dir = os.path.join(game_dir, "0009")
     texconv = find_texconv()
-
-    # Always read targets from pristine vanilla 0.pamt if already installed
-    bak_path = os.path.join(group_dir, "0.pamt.nax_beauty_bak")
-    if os.path.isfile(bak_path):
-        from patcher import _load_pamt_from_file
-
-        arc = _load_pamt_from_file(group_dir, bak_path)
-    else:
-        arc = PamtArchive(group_dir)
+    arc = PamtArchive(group_dir)
 
     targets = discover_target_textures(arc)
     if limit > 0:
@@ -184,15 +206,15 @@ def run_install(game_dir: str, upscale: int = 2, workers: int = 4, limit: int = 
     counts = {}
     for _, k in targets:
         counts[k] = counts.get(k, 0) + 1
-    print(f"Discovered {len(targets)} target female textures: {counts}")
+    print(f"Discovered {len(targets)} target female textures: {counts}", flush=True)
 
     t0 = time.time()
     replacements: List[ReplacementSpec] = []
     with tempfile.TemporaryDirectory(prefix="nax_spousebeauty_") as tmpdir:
         jobs = []
         for entry, kind in targets:
-            vanilla_dds = arc.read_uncompressed_dds(entry)
-            jobs.append((entry.full_path, entry.name, vanilla_dds, kind, upscale, tmpdir, texconv))
+            vanilla_dds = _read_vanilla_bytes(group_dir, arc, entry)
+            jobs.append((entry.full_path, entry.name, vanilla_dds, kind, tmpdir, texconv))
 
         done = 0
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
@@ -201,37 +223,37 @@ def run_install(game_dir: str, upscale: int = 2, workers: int = 4, limit: int = 
                 done += 1
                 if done % 20 == 0 or done == len(jobs):
                     elapsed = time.time() - t0
-                    print(f"  Processed {done}/{len(jobs)} textures ({elapsed:.1f}s)")
+                    print(f"  Processed {done}/{len(jobs)} textures ({elapsed:.1f}s)", flush=True)
 
-    print(f"Writing non-destructive mod archive and updating 0009/0.pamt...")
-    state = apply_patch(group_dir, replacements)
-    total_mb = state["mod_paz_size"] / (1024 * 1024)
+    print("Applying exact-size in-place patch (0009/0.pamt and meta/0.papgt untouched)...", flush=True)
+    state = apply_inplace_patch(group_dir, replacements)
     print(
-        f"Installed Nax-SpouseBeauty: {len(replacements)} textures packed into "
-        f"0009/{state['mod_paz_id']}.paz ({total_mb:.1f} MB). Vanilla archives untouched."
+        f"Installed Nax-SpouseBeauty: {state['patched_count']} textures patched in-place. "
+        f"0009/0.pamt and meta/0.papgt are 100% untouched.",
+        flush=True,
     )
 
 
 def run_uninstall(game_dir: str) -> None:
     group_dir = os.path.join(game_dir, "0009")
-    if uninstall_patch(group_dir):
-        print("Uninstalled Nax-SpouseBeauty and restored exact byte-for-byte vanilla 0009/0.pamt.")
+    if uninstall_inplace_patch(group_dir):
+        print("Uninstalled Nax-SpouseBeauty and restored exact byte-for-byte vanilla .paz data.", flush=True)
     else:
-        print("Nax-SpouseBeauty is not currently installed in this game directory.")
+        print("Nax-SpouseBeauty is not currently installed in this game directory.", flush=True)
 
 
 def run_status(game_dir: str) -> None:
     group_dir = os.path.join(game_dir, "0009")
     state_path = os.path.join(group_dir, STATE_FILENAME)
     if not os.path.isfile(state_path):
-        print("Status: NOT INSTALLED (vanilla).")
+        print("Status: NOT INSTALLED (vanilla).", flush=True)
         return
     with open(state_path, "r", encoding="utf-8") as f:
         state = json.load(f)
-    mb = state.get("mod_paz_size", 0) / (1024 * 1024)
     print(
-        f"Status: INSTALLED -> 0009/{state['mod_paz_id']}.paz ({mb:.1f} MB), "
-        f"{len(state.get('patched_files', []))} textures patched."
+        f"Status: INSTALLED ({state.get('mode', 'inplace')}) -> "
+        f"{state.get('patched_count', 0)} textures patched; 0.pamt untouched.",
+        flush=True,
     )
 
 
@@ -243,16 +265,15 @@ def main() -> int:
         help="Path to Crimson Desert installation directory (containing 0009\\0.pamt)",
     )
     group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--install", action="store_true", help="Build and install photorealistic 4K female textures")
-    group.add_argument("--uninstall", action="store_true", help="Restore exact vanilla 0.pamt and remove mod archive")
+    group.add_argument("--install", action="store_true", help="Build and install photorealistic female textures in-place")
+    group.add_argument("--uninstall", action="store_true", help="Restore exact byte-for-byte vanilla .paz data")
     group.add_argument("--status", action="store_true", help="Show current installation status")
-    parser.add_argument("--upscale", type=int, default=2, choices=(1, 2), help="Resolution multiplier (default: 2 = 4K)")
-    parser.add_argument("--workers", type=int, default=4, help="Parallel worker threads (default: 4)")
+    parser.add_argument("--workers", type=int, default=6, help="Parallel worker threads (default: 6)")
     parser.add_argument("--limit", type=int, default=0, help="Limit texture count (for quick smoke tests)")
     args = parser.parse_args()
 
     if args.install:
-        run_install(args.game_dir, upscale=args.upscale, workers=args.workers, limit=args.limit)
+        run_install(args.game_dir, workers=args.workers, limit=args.limit)
     elif args.uninstall:
         run_uninstall(args.game_dir)
     elif args.status:

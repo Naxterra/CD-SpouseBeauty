@@ -1,12 +1,13 @@
-"""Non-destructive standalone .paz / 0.pamt patcher and uninstaller for Nax-SpouseBeauty.
+"""Safe in-place .paz byte-slice patcher and uninstaller for Nax-SpouseBeauty.
 
 Design:
-- Never modifies any vanilla .paz archive file (0.paz .. 48.paz stay 100% untouched).
-- Packs all mod replacement files into a single new 16-byte-aligned <mod_paz_id>.paz file.
-- Backs up the pristine vanilla 0.pamt once to 0.pamt.nax_beauty_bak (with SHA-256 manifest).
-- Rewrites 0.pamt atomically via a temporary file, adding the new PazInfo entry and
-  repointing only the targeted file records to <mod_paz_id>.paz.
-- Automatically rolls back to exact vanilla bytes if any step fails midway.
+- Never modifies 0.pamt or meta/0.papgt (preserves signed manifest integrity 100%).
+- Validates exact byte-length match (len(new_data) == entry.compressed_size == entry.uncompressed_size)
+  for every replacement BEFORE modifying any .paz file on disk.
+- Saves every overwritten vanilla byte slice with SHA-256 checksum into a pristine
+  undo journal (nax_beauty_backup.bin + nax_beauty_state.json) on first install.
+- Rolls back any already-written slices automatically if an error occurs midway.
+- Restores exact byte-for-byte vanilla .paz contents on uninstall.
 """
 
 from __future__ import annotations
@@ -14,24 +15,24 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shutil
-import struct
-import zlib
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Tuple
 
-from pamt import PamtArchive, PazInfo
+from pamt import PamtArchive
 
-BACKUP_SUFFIX = ".nax_beauty_bak"
+BACKUP_BIN_FILENAME = "nax_beauty_backup.bin"
 STATE_FILENAME = "nax_beauty_state.json"
-ALIGN_BYTES = 16
 
 
 @dataclass
 class ReplacementSpec:
     vfs_path: str
     data: bytes
-    flags: int  # 0x01 for uncompressed DDS, 0x00 for raw binary (.paccd)
+    flags: int = 0x01
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 
 def sha256_file(path: str) -> str:
@@ -45,307 +46,171 @@ def sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
-def align_up(value: int, alignment: int = ALIGN_BYTES) -> int:
-    rem = value % alignment
-    return value if rem == 0 else value + (alignment - rem)
-
-
-def build_patched_pamt_bytes(
-    vanilla_pamt_bytes: bytes,
-    new_paz_id: int,
-    new_paz_size: int,
-    new_paz_hash: int,
-    record_updates: Dict[int, Tuple[int, int, int, int, int]],
-) -> bytes:
-    """Return a new 0.pamt byte buffer with one added PazInfo and updated file records.
-
-    record_updates maps file_index -> (paz_id, paz_offset, csz, usz, flags).
-    """
-    pos = 0
-    group_hash, paz_cnt, version = struct.unpack_from("<III", vanilla_pamt_bytes, pos)
-    pos += 12
-
-    paz_table_start = pos
-    paz_table_end = pos + paz_cnt * 12
-
-    # Check if new_paz_id already exists
-    for i in range(paz_cnt):
-        pid, _, _ = struct.unpack_from("<III", vanilla_pamt_bytes, paz_table_start + i * 12)
-        if pid == new_paz_id:
-            raise ValueError(f"paz_id {new_paz_id} already exists in vanilla 0.pamt")
-
-    # Locate file_table_offset inside the tail section (everything after paz_table_end)
-    tpos = paz_table_end
-    fdir_sz, = struct.unpack_from("<I", vanilla_pamt_bytes, tpos)
-    tpos += 4 + fdir_sz
-    fname_sz, = struct.unpack_from("<I", vanilla_pamt_bytes, tpos)
-    tpos += 4 + fname_sz
-    fcnt, = struct.unpack_from("<I", vanilla_pamt_bytes, tpos)
-    tpos += 4 + fcnt * 16
-    total_files, = struct.unpack_from("<I", vanilla_pamt_bytes, tpos)
-    tpos += 4
-    tail_file_table_rel = tpos - paz_table_end
-
-    # Copy tail and apply file record updates
-    tail = bytearray(vanilla_pamt_bytes[paz_table_end:])
-    for file_idx, (pid, poff, csz, usz, flg) in record_updates.items():
-        if not (0 <= file_idx < total_files):
-            raise IndexError(f"file_index {file_idx} out of range [0, {total_files})")
-        rec_off = tail_file_table_rel + file_idx * 20
-        name_off, _, _, _, _, _, ext_idx = struct.unpack_from("<IIIIHBB", tail, rec_off)
-        struct.pack_into(
-            "<IIIIHBB",
-            tail,
-            rec_off,
-            name_off,
-            poff,
-            csz,
-            usz,
-            pid,
-            flg,
-            ext_idx,
-        )
-
-    out = bytearray()
-    out += struct.pack("<III", group_hash, paz_cnt + 1, version)
-    out += vanilla_pamt_bytes[paz_table_start:paz_table_end]
-    out += struct.pack("<III", new_paz_id, new_paz_hash & 0xFFFFFFFF, new_paz_size)
-    out += tail
-    return bytes(out)
-
-
-def apply_patch(
+def apply_inplace_patch(
     group_dir: str,
     replacements: List[ReplacementSpec],
-    mod_paz_id: Optional[int] = None,
-    _fail_after_paz_write: bool = False,
+    _fail_after_count: int = -1,
 ) -> Dict[str, object]:
-    """Safely apply replacements to <group_dir> using a new <mod_paz_id>.paz.
+    """Patch exact-size uncompressed entries in-place inside existing .paz archives.
 
-    Always reads from the pristine vanilla 0.pamt (creating 0.pamt.nax_beauty_bak on first run).
-    On any failure, rolls back 0.pamt and removes any partial mod .paz file.
+    Never touches 0.pamt or meta/0.papgt. Preserves pristine vanilla bytes in
+    nax_beauty_backup.bin so uninstall restores exact byte-for-byte vanilla files.
     """
     if not replacements:
         raise ValueError("No replacements provided")
 
     pamt_path = os.path.join(group_dir, "0.pamt")
-    bak_path = pamt_path + BACKUP_SUFFIX
-    state_path = os.path.join(group_dir, STATE_FILENAME)
-
     if not os.path.isfile(pamt_path):
         raise FileNotFoundError(f"0.pamt not found in {group_dir}")
 
-    # Preserve pristine vanilla backup on first install
-    created_backup = False
-    if not os.path.isfile(bak_path):
-        shutil.copy2(pamt_path, bak_path)
-        created_backup = True
+    arc = PamtArchive(group_dir)
+    backup_bin_path = os.path.join(group_dir, BACKUP_BIN_FILENAME)
+    state_path = os.path.join(group_dir, STATE_FILENAME)
 
-    vanilla_sha = sha256_file(bak_path)
-    with open(bak_path, "rb") as f:
-        vanilla_bytes = f.read()
-
-    # Parse pristine vanilla 0.pamt via a temp reference or direct parse
-    # Temporarily read from bak_path by loading PamtArchive on a tiny wrapper
-    arc = _load_pamt_from_file(group_dir, bak_path)
-
-    existing_ids = {p.paz_id for p in arc.paz_list}
-    if mod_paz_id is None:
-        mod_paz_id = max(existing_ids) + 1
-    if mod_paz_id in existing_ids:
-        raise ValueError(f"Requested mod_paz_id {mod_paz_id} collides with vanilla paz")
-
-    # Validate all target VFS paths exist before writing anything
-    resolved: List[Tuple[int, ReplacementSpec]] = []
-    seen_indices = set()
+    # 1. Resolve and strictly validate every replacement before touching disk
+    resolved: List[Tuple[int, int, int, ReplacementSpec]] = []  # (paz_id, offset, size, spec)
+    seen_keys = set()
     for spec in replacements:
         entry = arc.find(spec.vfs_path)
         if entry is None:
             raise KeyError(f"Target VFS path not found in 0.pamt: {spec.vfs_path}")
-        if entry.index in seen_indices:
+        if entry.compressed_size != entry.uncompressed_size:
+            raise ValueError(
+                f"Target {spec.vfs_path} is compressed (csz={entry.compressed_size} != usz={entry.uncompressed_size}); in-place requires raw entry"
+            )
+        if len(spec.data) != entry.compressed_size:
+            raise ValueError(
+                f"Exact size mismatch for {spec.vfs_path}: replacement is {len(spec.data)} B, vanilla slot is {entry.compressed_size} B"
+            )
+        key = (entry.paz_id, entry.paz_offset)
+        if key in seen_keys:
             raise ValueError(f"Duplicate replacement for VFS path: {spec.vfs_path}")
-        seen_indices.add(entry.index)
-        resolved.append((entry.index, spec))
+        seen_keys.add(key)
+        resolved.append((entry.paz_id, entry.paz_offset, entry.compressed_size, spec))
 
-    # Clean up any previous mod paz if state exists with a different paz_id
-    prev_paz_path = None
-    if os.path.isfile(state_path):
-        try:
-            with open(state_path, "r", encoding="utf-8") as f:
-                prev_state = json.load(f)
-            prev_id = prev_state.get("mod_paz_id")
-            if isinstance(prev_id, int) and prev_id != mod_paz_id:
-                prev_paz_path = os.path.join(group_dir, f"{prev_id}.paz")
-        except Exception:
+    # 2. Load existing pristine backup index (if re-patching) or create a new one
+    existing_entries: Dict[str, dict] = {}
+    if os.path.isfile(state_path) and os.path.isfile(backup_bin_path):
+        with open(state_path, "r", encoding="utf-8") as f:
+            prev_state = json.load(f)
+        for item in prev_state.get("entries", []):
+            existing_entries[item["vfs_path"].lower()] = item
+    else:
+        # Start fresh backup binary
+        with open(backup_bin_path, "wb"):
             pass
 
-    paz_path = os.path.join(group_dir, f"{mod_paz_id}.paz")
-    paz_tmp = paz_path + ".tmp"
-    pamt_tmp = pamt_path + ".tmp"
+    # Append vanilla bytes for any newly-patched VFS paths into nax_beauty_backup.bin
+    orig_slices: List[Tuple[int, int, bytes]] = []  # for immediate rollback if write fails
+    new_backup_items: List[dict] = list(existing_entries.values())
 
+    with open(backup_bin_path, "ab") as bf:
+        backup_offset = bf.tell()
+        for paz_id, offset, size, spec in resolved:
+            paz_path = os.path.join(group_dir, f"{paz_id}.paz")
+            with open(paz_path, "rb") as pf:
+                pf.seek(offset)
+                cur_bytes = pf.read(size)
+            if len(cur_bytes) != size:
+                raise IOError(f"Short read from {paz_path} at offset {offset}")
+            orig_slices.append((paz_id, offset, cur_bytes))
+
+            k = spec.vfs_path.lower()
+            if k not in existing_entries:
+                bf.write(cur_bytes)
+                item = {
+                    "vfs_path": spec.vfs_path,
+                    "paz_id": paz_id,
+                    "paz_offset": offset,
+                    "size": size,
+                    "backup_offset": backup_offset,
+                    "vanilla_sha256": sha256_bytes(cur_bytes),
+                }
+                existing_entries[k] = item
+                new_backup_items.append(item)
+                backup_offset += size
+
+    # 3. Write replacements in-place, rolling back cleanly on any failure
+    written_indices: List[int] = []
     try:
-        # 1. Write 16-byte-aligned mod .paz file
-        record_updates: Dict[int, Tuple[int, int, int, int, int]] = {}
-        crc = 0
-        offset = 0
-        with open(paz_tmp, "wb") as pf:
-            for file_idx, spec in resolved:
-                data = spec.data
-                sz = len(data)
-                padded_sz = align_up(sz, ALIGN_BYTES)
-                pad_len = padded_sz - sz
-                pf.write(data)
-                crc = zlib.crc32(data, crc)
-                if pad_len:
-                    zeros = b"\x00" * pad_len
-                    pf.write(zeros)
-                    crc = zlib.crc32(zeros, crc)
-                record_updates[file_idx] = (mod_paz_id, offset, sz, sz, spec.flags)
-                offset += padded_sz
+        # Group writes by paz_id to minimize file open/close churn
+        by_paz: Dict[int, List[Tuple[int, int, bytes]]] = {}
+        for idx, (paz_id, offset, _, spec) in enumerate(resolved):
+            by_paz.setdefault(paz_id, []).append((idx, offset, spec.data))
 
-        if _fail_after_paz_write:
-            raise IOError("Injected test failure after writing mod .paz")
-
-        # 2. Build patched 0.pamt bytes and write atomically
-        patched_pamt = build_patched_pamt_bytes(
-            vanilla_bytes,
-            new_paz_id=mod_paz_id,
-            new_paz_size=offset,
-            new_paz_hash=crc & 0xFFFFFFFF,
-            record_updates=record_updates,
-        )
-        with open(pamt_tmp, "wb") as mf:
-            mf.write(patched_pamt)
-
-        # Verify patched 0.pamt parses cleanly before swapping live files
-        verify_arc = _load_pamt_from_file(group_dir, pamt_tmp)
-        if len(verify_arc.paz_list) != len(arc.paz_list) + 1:
-            raise RuntimeError("Verification failed: paz_list length mismatch")
-        if verify_arc.total_files != arc.total_files:
-            raise RuntimeError("Verification failed: total_files mismatch")
-
-        # 3. Atomic swap into place
-        os.replace(paz_tmp, paz_path)
-        os.replace(pamt_tmp, pamt_path)
-
-        if prev_paz_path and os.path.isfile(prev_paz_path):
-            os.remove(prev_paz_path)
+        total_written = 0
+        for paz_id, writes in by_paz.items():
+            paz_path = os.path.join(group_dir, f"{paz_id}.paz")
+            with open(paz_path, "r+b") as pf:
+                for idx, offset, data in writes:
+                    if _fail_after_count >= 0 and total_written >= _fail_after_count:
+                        raise IOError("Injected test failure during in-place .paz write")
+                    pf.seek(offset)
+                    pf.write(data)
+                    written_indices.append(idx)
+                    total_written += 1
 
         state = {
-            "mod_paz_id": mod_paz_id,
-            "mod_paz_size": offset,
-            "vanilla_pamt_sha256": vanilla_sha,
-            "patched_files": [spec.vfs_path for _, spec in resolved],
+            "mode": "inplace",
+            "patched_count": len(new_backup_items),
+            "entries": new_backup_items,
         }
-        with open(state_path, "w", encoding="utf-8") as sf:
+        tmp_state = state_path + ".tmp"
+        with open(tmp_state, "w", encoding="utf-8") as sf:
             json.dump(state, sf, indent=2)
-
+        os.replace(tmp_state, state_path)
         return state
     except Exception:
-        # Roll back cleanly
-        for tmp in (paz_tmp, pamt_tmp):
-            if os.path.isfile(tmp):
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
-        if created_backup and os.path.isfile(bak_path):
-            shutil.copy2(bak_path, pamt_path)
+        # Restore every slice written during this call
+        for idx in written_indices:
+            paz_id, offset, orig_data = orig_slices[idx]
+            paz_path = os.path.join(group_dir, f"{paz_id}.paz")
+            with open(paz_path, "r+b") as pf:
+                pf.seek(offset)
+                pf.write(orig_data)
+        if not os.path.isfile(state_path) and os.path.isfile(backup_bin_path):
+            try:
+                os.remove(backup_bin_path)
+            except OSError:
+                pass
         raise
 
 
-def uninstall_patch(group_dir: str) -> bool:
-    """Restore exact byte-for-byte vanilla 0.pamt and delete the mod .paz file."""
-    pamt_path = os.path.join(group_dir, "0.pamt")
-    bak_path = pamt_path + BACKUP_SUFFIX
+def uninstall_inplace_patch(group_dir: str) -> bool:
+    """Restore exact byte-for-byte vanilla bytes into every patched .paz file."""
+    backup_bin_path = os.path.join(group_dir, BACKUP_BIN_FILENAME)
     state_path = os.path.join(group_dir, STATE_FILENAME)
 
-    if not os.path.isfile(bak_path):
+    if not os.path.isfile(state_path) or not os.path.isfile(backup_bin_path):
         return False
 
-    expected_sha = None
-    mod_paz_id = None
-    if os.path.isfile(state_path):
-        with open(state_path, "r", encoding="utf-8") as f:
-            state = json.load(f)
-        expected_sha = state.get("vanilla_pamt_sha256")
-        mod_paz_id = state.get("mod_paz_id")
+    with open(state_path, "r", encoding="utf-8") as f:
+        state = json.load(f)
+    entries = state.get("entries", [])
 
-    bak_sha = sha256_file(bak_path)
-    if expected_sha and bak_sha != expected_sha:
-        raise RuntimeError(
-            f"Backup integrity check failed: expected {expected_sha}, got {bak_sha}"
-        )
+    # Verify backup integrity before writing anything back
+    by_paz: Dict[int, List[Tuple[int, bytes, str]]] = {}
+    with open(backup_bin_path, "rb") as bf:
+        for item in entries:
+            bf.seek(item["backup_offset"])
+            raw = bf.read(item["size"])
+            if len(raw) != item["size"]:
+                raise RuntimeError(f"Backup truncated for {item['vfs_path']}")
+            actual_sha = sha256_bytes(raw)
+            if actual_sha != item["vanilla_sha256"]:
+                raise RuntimeError(
+                    f"Backup checksum mismatch for {item['vfs_path']}: expected {item['vanilla_sha256']}, got {actual_sha}"
+                )
+            by_paz.setdefault(item["paz_id"], []).append((item["paz_offset"], raw, item["vanilla_sha256"]))
 
-    # Restore vanilla 0.pamt atomically
-    tmp_restore = pamt_path + ".restore_tmp"
-    shutil.copy2(bak_path, tmp_restore)
-    os.replace(tmp_restore, pamt_path)
+    # Restore exact vanilla bytes
+    for paz_id, restores in by_paz.items():
+        paz_path = os.path.join(group_dir, f"{paz_id}.paz")
+        with open(paz_path, "r+b") as pf:
+            for offset, raw, _ in restores:
+                pf.seek(offset)
+                pf.write(raw)
 
-    if isinstance(mod_paz_id, int):
-        paz_path = os.path.join(group_dir, f"{mod_paz_id}.paz")
-        if os.path.isfile(paz_path):
-            os.remove(paz_path)
-
-    if os.path.isfile(state_path):
-        os.remove(state_path)
-    os.remove(bak_path)
+    os.remove(state_path)
+    os.remove(backup_bin_path)
     return True
-
-
-def _load_pamt_from_file(group_dir: str, pamt_file: str) -> PamtArchive:
-    """Load PamtArchive reading manifest bytes from an explicit file path."""
-    arc = PamtArchive.__new__(PamtArchive)
-    arc.group_dir = group_dir
-    arc.pamt_path = pamt_file
-    with open(pamt_file, "rb") as f:
-        arc.raw = bytearray(f.read())
-
-    pos = 0
-    arc.group_hash, paz_cnt, arc.version = struct.unpack_from("<III", arc.raw, pos)
-    pos += 12
-
-    arc.paz_table_offset = pos
-    arc.paz_list = []
-    for _ in range(paz_cnt):
-        pid, phash, psize = struct.unpack_from("<III", arc.raw, pos)
-        pos += 12
-        arc.paz_list.append(PazInfo(pid, phash, psize))
-
-    from pamt import parse_trie_strtab
-
-    fdir_sz, = struct.unpack_from("<I", arc.raw, pos)
-    pos += 4
-    arc.dir_table_offset = pos
-    arc.dirs = parse_trie_strtab(bytes(arc.raw[pos : pos + fdir_sz]))
-    pos += fdir_sz
-
-    fname_sz, = struct.unpack_from("<I", arc.raw, pos)
-    pos += 4
-    arc.name_table_offset = pos
-    arc.names = parse_trie_strtab(bytes(arc.raw[pos : pos + fname_sz]))
-    pos += fname_sz
-
-    fcnt, = struct.unpack_from("<I", arc.raw, pos)
-    pos += 4
-    arc.folder_table_offset = pos
-    from pamt import FolderEntry
-
-    arc.folders = []
-    for _ in range(fcnt):
-        fh, noff, fidx, fnum = struct.unpack_from("<IIII", arc.raw, pos)
-        pos += 16
-        arc.folders.append(FolderEntry(fh, noff, fidx, fnum, arc.dirs.get(noff, "")))
-
-    total_files, = struct.unpack_from("<I", arc.raw, pos)
-    pos += 4
-    arc.file_table_offset = pos
-    arc.total_files = total_files
-
-    ext_base = pos + total_files * 20
-    ext_sz, = struct.unpack_from("<I", arc.raw, ext_base)
-    arc.ext_buf = bytes(arc.raw[ext_base + 4 : ext_base + 4 + ext_sz])
-    arc.ext_list = [part.decode("utf-8", "replace") for part in arc.ext_buf.split(b"\x00")]
-    arc._files = None
-    arc._by_path = None
-    return arc

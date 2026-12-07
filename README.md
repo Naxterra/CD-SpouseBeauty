@@ -8,7 +8,7 @@ Photorealistic 4K female skin, face, and normal-map overhaul for Crimson Desert.
 - **Refined 4K Female Face Normal Maps (`2048x4096` BC5U with full mipmaps):** Softens harsh vanilla under-eye bags, chapped lip cracks, and coarse orange-peel pore noise while preserving crisp eyelid folds, brows, and delicate 4K micro-pore lighting response.
 - **Upgraded 4K Female Body Skin Textures (`4096x4096` DXT1/BC5U):** Cleans mottled body skin blotches and DXT1 banding across the torso and neckline.
 - **Zero Lookalikes:** Every NPC's unique `.paccd` facial sculpt, skin tint, hairstyle, and makeup remains completely intact. Elderly (`_old_`), wrinkle overlay, and male (`phm`/`nhm`) textures are never touched.
-- **Non-Destructive Standalone Patcher:** Never modifies any vanilla `.paz` file (`0.paz` through `48.paz` stay untouched). All upgraded textures are packed into a single new 16-byte-aligned `0009/49.paz` archive, and the original `0009/0.pamt` is backed up once with SHA-256 verification for instant byte-for-byte uninstall.
+- **Non-Destructive In-Place Patcher:** Leaves `0009/0.pamt` and `meta/0.papgt` 100% byte-for-byte vanilla (zero manifest/signature integrity errors on boot). Replaces only exact-size uncompressed `.dds` byte slices inside `0009/*.paz`, saving every overwritten vanilla slice with SHA-256 verification into `0009/nax_beauty_backup.bin` and `0009/nax_beauty_state.json` for instant byte-for-byte uninstall.
 
 ## Requirements
 
