@@ -1,0 +1,5 @@
+Nax-SpouseBeauty Third-Party Notices
+
+This distribution contains original code and assets licensed under the Nax Source-Available License 1.0 (see LICENSE).
+No third-party binaries or libraries are bundled in the source repository.
+If a release build bundles any third-party runtime or encoder binary, its exact name, version, and full license text will be listed here prior to release.

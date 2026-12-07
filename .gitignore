@@ -1,0 +1,12 @@
+# Generated build, extraction, and staging directories
+work/
+staging/
+extracted/
+preview/
+dist/*.zip
+dist/*.dds
+__pycache__/
+*.pyc
+.pytest_cache/
+*.log
+*.bak
