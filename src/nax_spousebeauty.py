@@ -26,8 +26,11 @@ from enhance_textures import (
     decode_dds_to_png,
     encode_dds,
     enhance_body_diffuse,
+    enhance_body_normal,
+    enhance_body_specular,
     enhance_face_diffuse,
     enhance_face_normal,
+    enhance_head_specular,
     find_texconv,
 )
 from pamt import FileEntry, PamtArchive
@@ -40,6 +43,16 @@ from patcher import (
 )
 
 
+TARGET_HEAD_SPECULAR_NAMES = frozenset({
+    "cd_phw_00_head_0001_sp",
+    "phw_00_head_0001_sp",
+})
+
+TARGET_BODY_SPECULAR_NAMES = frozenset({
+    "phw_00_nude_00_0001_sp",
+})
+
+
 def is_target_female_face_diffuse(name: str) -> bool:
     """Return True if a texture name is an adult female face diffuse map."""
     nl = name.lower()
@@ -47,7 +60,7 @@ def is_target_female_face_diffuse(name: str) -> bool:
         return False
     if any(nl.endswith(s) for s in ("_n", "_sp", "_m", "_alpha", "_disp", "_f")):
         return False
-    if any(k in nl for k in ("makeup", "eyebrow", "wrinkle", "_old_")):
+    if any(k in nl for k in ("makeup", "eyebrow", "wrinkle", "_old_", "_child_", "_girl_")):
         return False
     if "phm" in nl or "nhm" in nl:
         return False
@@ -59,7 +72,7 @@ def is_target_female_face_normal(name: str) -> bool:
     nl = name.lower()
     if "phw_00_head" not in nl or not nl.endswith("_n"):
         return False
-    if any(k in nl for k in ("makeup", "eyebrow", "wrinkle", "_old_")):
+    if any(k in nl for k in ("makeup", "eyebrow", "wrinkle", "_old_", "_child_", "_girl_")):
         return False
     if "phm" in nl or "nhm" in nl:
         return False
@@ -88,6 +101,16 @@ def is_target_female_body_normal(name: str) -> bool:
     return True
 
 
+def is_target_female_head_specular(name: str) -> bool:
+    """Return True if a texture name is a target female head specular/roughness map."""
+    return name.lower() in TARGET_HEAD_SPECULAR_NAMES
+
+
+def is_target_female_body_specular(name: str) -> bool:
+    """Return True if a texture name is a target female body specular/roughness map."""
+    return name.lower() in TARGET_BODY_SPECULAR_NAMES
+
+
 def discover_target_textures(arc: PamtArchive) -> List[Tuple[FileEntry, str]]:
     """Return list of (FileEntry, kind) for all uncompressed RAW target female textures."""
     results: List[Tuple[FileEntry, str]] = []
@@ -104,6 +127,10 @@ def discover_target_textures(arc: PamtArchive) -> List[Tuple[FileEntry, str]]:
             results.append((entry, "body_diffuse"))
         elif is_target_female_body_normal(entry.name):
             results.append((entry, "body_normal"))
+        elif is_target_female_head_specular(entry.name):
+            results.append((entry, "head_specular"))
+        elif is_target_female_body_specular(entry.name):
+            results.append((entry, "body_specular"))
     return results
 
 
@@ -150,7 +177,11 @@ def _process_one_texture(
     elif kind == "body_diffuse":
         hi = enhance_body_diffuse(bgr, upscale=1)
     elif kind == "body_normal":
-        hi = enhance_face_normal(bgr, upscale=1)
+        hi = enhance_body_normal(bgr, upscale=1)
+    elif kind == "head_specular":
+        hi = enhance_head_specular(bgr)
+    elif kind == "body_specular":
+        hi = enhance_body_specular(bgr)
     else:
         raise ValueError(f"Unknown texture kind: {kind}")
 
