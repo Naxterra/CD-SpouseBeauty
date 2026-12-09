@@ -122,59 +122,64 @@ def enhance_face_diffuse(bgr: np.ndarray, upscale: int = 2) -> np.ndarray:
     h2, w2 = h // 2, w // 2
     a_half = cv2.resize(a, (w2, h2), interpolation=cv2.INTER_AREA)
     b_half = cv2.resize(b, (w2, h2), interpolation=cv2.INTER_AREA)
-    L_half = cv2.resize(L, (w2, h2), interpolation=cv2.INTER_AREA)
 
     # 1. Clean chroma (a*, b*): remove red spider-vein webs, rosacea patches, and greenish-grey bruises
     # without flattening macro skin tone or adding artificial blush/lipstick
     a_even = cv2.resize(cv2.GaussianBlur(a_half, (0, 0), sigmaX=w2 * 0.024, sigmaY=h2 * 0.024), (w, h), interpolation=cv2.INTER_LINEAR)
     b_even = cv2.resize(cv2.GaussianBlur(b_half, (0, 0), sigmaX=w2 * 0.024, sigmaY=h2 * 0.024), (w, h), interpolation=cv2.INTER_LINEAR)
 
-    # Calm excessive rosacea redness on nose/cheeks gently
-    excess_red = np.clip(a_even - 138.0, 0.0, 22.0)
-    red_removed = excess_red * 0.42
+    # Calm only extreme rosacea spikes on nose/cheeks while preserving natural healthy rosy warmth
+    excess_red = np.clip(a_even - 142.0, 0.0, 22.0)
+    red_removed = excess_red * 0.28
     a_even = a_even - red_removed
     # Lift sickly greenish-grey undertone slightly toward natural warm skin
-    cool_mud = np.clip(139.0 - b_even, 0.0, 18.0)
+    cool_mud = np.clip(139.5 - b_even, 0.0, 18.0)
     b_even = b_even + cool_mud * 0.35
 
-    a_new = a * (1.0 - skin_mask * 0.78) + a_even * (skin_mask * 0.78)
-    b_new = b * (1.0 - skin_mask * 0.65) + b_even * (skin_mask * 0.65)
-    # Subtle warmth compensation (+0.8..1.2 b* proportional to removed excess_red) to avoid cool/ashy cast
-    b_new = b_new + skin_mask * np.clip(red_removed * 0.30, 0.0, 1.4)
+    a_new = a * (1.0 - skin_mask * 0.72) + a_even * (skin_mask * 0.72)
+    b_new = b * (1.0 - skin_mask * 0.62) + b_even * (skin_mask * 0.62)
+    # Subtle warmth compensation so shaded outdoor faces stay alive instead of cool/ashy
+    b_new = b_new + skin_mask * np.clip(red_removed * 0.45 + 0.55, 0.0, 1.5)
 
-    # 2. Keep L* (luminance) CRISP and real: remove sharp dark capillary/grime pits and
-    # mid-scale (4-16px) dark mottling while protecting fine 1-3px pores and small sharp freckles
-    L_ref = cv2.resize(cv2.bilateralFilter(L_half, d=9, sigmaColor=10.0, sigmaSpace=10.0), (w, h), interpolation=cv2.INTER_LINEAR)
-    L_detail = L - L_ref
-    # Suppress only dark blemish/capillary valleys (L_detail < -1.5); preserve all normal skin micro-texture
-    dark_valley = np.clip((-L_detail - 1.5) / 6.0, 0.0, 1.0) * skin_mask
-    L_clean = L - L_detail * (0.68 * dark_valley)
-
-    # Mid-scale (4-16px native) dark-blotch luminance evening protecting 1-3px pores & sharp freckles
+    # 2. 3-band L* frequency separation for crisp photorealistic pores with clean skin:
+    #    - Fine (0-1.6px): preserve 100% of real micro-pores (only soft-clipping harsh grime/compression pits)
+    #    - Mid (1.6-12px): clean muddy dark mottling/blotches by 60% and uneven bumps by 25%
+    #    - Macro (>12px): preserve 100% of facial sculpting, bone shadows, and per-NPC identity
     scale = max(1, upscale)
-    L_fine_lp = cv2.GaussianBlur(L_clean, (0, 0), sigmaX=3.5 * scale)
-    L_macro = cv2.GaussianBlur(L_clean, (0, 0), sigmaX=14.0 * scale)
-    L_mid_band = L_fine_lp - L_macro
-    fine_dark = np.clip(-(L_clean - L_fine_lp) - 2.5, 0.0, 12.0) / 12.0
-    freckle_protect = cv2.GaussianBlur(fine_dark, (0, 0), sigmaX=2.0 * scale)
-    blotch_gate = np.clip((-L_mid_band - 0.8) / 5.0, 0.0, 1.0)
-    L_clean = L_clean + (-L_mid_band) * (0.45 * blotch_gate) * skin_mask * (1.0 - 0.75 * freckle_protect)
+    L_fine_lp = cv2.GaussianBlur(L, (0, 0), sigmaX=1.6 * scale)
+    L_macro = cv2.GaussianBlur(L, (0, 0), sigmaX=12.0 * scale)
+    L_fine = L - L_fine_lp
+    L_mid = L_fine_lp - L_macro
 
-    # Subtle under-eye de-bruising (natural rested look, zero concealer)
-    L_new = L_clean + undereye * 4.0
+    # Soft-clip only extreme dark compression/capillary pits in the fine band; keep real pores crisp
+    L_fine_clean = np.where(
+        L_fine < -4.5,
+        -4.5 + (L_fine + 4.5) * 0.45,
+        L_fine * 1.14,
+    )
+    L_fine_out = L_fine * (1.0 - skin_mask) + L_fine_clean * skin_mask
+
+    # Clean mid-frequency muddy dark mottling without flattening macro form or fine pores
+    L_mid_clean = np.where(L_mid < 0.0, L_mid * 0.40, L_mid * 0.75)
+    L_mid_out = L_mid * (1.0 - skin_mask) + L_mid_clean * skin_mask
+
+    L_clean = L_macro + L_mid_out + L_fine_out
+
+    # Subtle healthy shadow lift (+2.2) and under-eye de-bruising (+4.5) with zero concealer flatness
+    L_new = L_clean + skin_mask * 2.2 + undereye * 4.5
     b_new = b_new + undereye * 1.2
 
-    # 3. Crisp natural micro-clarity on skin + eyes/brows (sharper and more lifelike than vanilla)
-    L_blur_fine = cv2.GaussianBlur(L_new, (0, 0), sigmaX=1.5)
-    L_new = L_new + skin_mask * (L_new - L_blur_fine) * 0.32
-
-    # Fine organic pores strictly over healed capillary lines so texture density stays uniform
+    # 3. Micro-pore relief over healed dark pits + razor-sharp eyes, brows, and lip definition
+    dark_pit = np.clip((-L_mid - 1.5) / 6.0, 0.0, 1.0) * skin_mask
     pores = _generate_micro_pores(h, w, seed=101)
-    L_new = L_new + pores * (1.5 * dark_valley + 0.55 * skin_mask)
+    L_new = L_new + pores * (1.3 * dark_pit + 0.65 * skin_mask)
 
     eye_brow = np.clip(eyes + brows, 0.0, 1.0)
     L_blur_eb = cv2.GaussianBlur(L_new, (5, 5), 1.1)
-    L_new = L_new + eye_brow * (L_new - L_blur_eb) * 0.55
+    L_new = L_new + eye_brow * (L_new - L_blur_eb) * 0.65
+
+    L_blur_lip = cv2.GaussianBlur(L_new, (5, 5), 1.2)
+    L_new = L_new + lips * (L_new - L_blur_lip) * 0.25
 
     lab_out = np.stack(
         [
@@ -226,7 +231,7 @@ def enhance_face_normal(bgr: np.ndarray, upscale: int = 2) -> np.ndarray:
     scale = max(1, upscale)
     sigma_fine = 1.5 * scale
     sigma_mid = 6.0 * scale
-    fine_limit = 28.0
+    fine_limit = 30.0
 
     for ch in (2, 1):
         c = out[:, :, ch]
@@ -237,12 +242,12 @@ def enhance_face_normal(bgr: np.ndarray, upscale: int = 2) -> np.ndarray:
         c_fine = c - c_fine_lp
         c_mid = c_fine_lp - c_low
 
-        # Keep 85-95% of real fine pores (soft-clip extreme spikes only)
-        c_fine_soft = fine_limit * np.tanh(c_fine / fine_limit)
-        c_fine_kept = c_fine * (1.0 - skin_zone) + c_fine_soft * (0.96 * skin_zone)
+        # Boost real fine micro-pores (+18%, soft-clipped) so light scatters crisply with zero butter-face
+        c_fine_soft = fine_limit * np.tanh((c_fine * 1.18) / fine_limit)
+        c_fine_kept = c_fine * (1.0 - skin_zone) + c_fine_soft * skin_zone
 
-        # Dampen ONLY mid-frequency orange-peel bumps (1.5-6px) by 45% on skin
-        c_base = c_low + c_mid * (1.0 - 0.45 * skin_zone)
+        # Dampen ONLY mid-frequency orange-peel bumps (1.5-6px) by 50% on skin
+        c_base = c_low + c_mid * (1.0 - 0.50 * skin_zone)
 
         # Gentler under-eye (~30%) and lip (~25%) softening strictly on mid/coarse bands
         c_base = c_base * (1.0 - undereye * 0.30) + 128.0 * (undereye * 0.30)
@@ -304,15 +309,15 @@ def enhance_head_specular(bgr: np.ndarray) -> np.ndarray:
     G = bgr[:, :, 1].astype(np.float32)
     R = bgr[:, :, 2].astype(np.float32)
 
-    # Head skin (non-lip, G < 158, R > 10): lift oily inner cheeks/nose/forehead to velvety-matte
-    G_skin = np.where((G < 158.0) & (R > 10.0), 158.0 - (158.0 - G) * 0.30, G)
+    # Head skin (non-lip, G < 166, R > 10): lift oily inner cheeks/nose/forehead to photorealistic satin-matte
+    G_skin = np.where((G < 166.0) & (R > 10.0), 166.0 - (166.0 - G) * 0.25, G)
 
     # Lips (soft Gaussian UV mask centered u=0.50, v=0.665, rx=0.09, ry=0.045): natural satin sheen
     # Gate on (R > 10) | (B > 10) so lip cavity creases (R=0, B=SSS>200) are lifted while UV padding stays untouched
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
     lip_dist2 = ((xx / w - 0.50) / 0.09) ** 2 + ((yy / h - 0.665) / 0.045) ** 2
     lip_mask = np.where((R > 10.0) | (B > 10.0), np.exp(-0.5 * lip_dist2), 0.0)
-    G_lip = np.clip(96.0 + (G - 45.0) * 0.45, 92.0, 118.0)
+    G_lip = np.clip(108.0 + (G - 45.0) * 0.40, 104.0, 128.0)
 
     G_out = G_skin * (1.0 - lip_mask) + G_lip * lip_mask
     out[:, :, 1] = np.clip(np.round(G_out), 0, 255).astype(np.uint8)

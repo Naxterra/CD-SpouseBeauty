@@ -80,7 +80,7 @@ def test_face_diffuse_upscales_and_reduces_red_capillary_spikes():
     # Measure inside the cheek capillary patch core (away from the synthetic box boundary)
     in_rg = img[60:80, 65:85, 2].astype(float) - img[60:80, 65:85, 1].astype(float)
     out_rg = out[120:160, 130:170, 2].astype(float) - out[120:160, 130:170, 1].astype(float)
-    assert np.mean(out_rg) < np.mean(in_rg) * 0.85
+    assert np.mean(out_rg) < np.mean(in_rg) * 0.90
     assert np.std(out_rg) < np.std(in_rg) * 0.65
 
 
@@ -151,12 +151,12 @@ def test_face_normal_3band_preserves_fine_pores_and_dampens_mid_bumps():
     in_fine = in_r - cv2.GaussianBlur(in_r, (0, 0), sigmaX=1.5)
     out_fine = out_r - cv2.GaussianBlur(out_r, (0, 0), sigmaX=1.5)
     fine_retention = float(np.std(out_fine[y0:y1, x0:x1]) / (np.std(in_fine[y0:y1, x0:x1]) + 1e-6))
-    assert 0.85 <= fine_retention <= 0.96, f"Expected 85-96% fine pore retention, got {fine_retention:.3f}"
+    assert 0.98 <= fine_retention <= 1.20, f"Expected crisp 98-120% fine pore relief, got {fine_retention:.3f}"
 
     in_mid = cv2.GaussianBlur(in_r, (0, 0), sigmaX=1.5) - cv2.GaussianBlur(in_r, (0, 0), sigmaX=6.0)
     out_mid = cv2.GaussianBlur(out_r, (0, 0), sigmaX=1.5) - cv2.GaussianBlur(out_r, (0, 0), sigmaX=6.0)
     mid_retention = float(np.std(out_mid[y0:y1, x0:x1]) / (np.std(in_mid[y0:y1, x0:x1]) + 1e-6))
-    assert 0.52 <= mid_retention <= 0.68, f"Expected ~55-65% mid-band retention (35-45% dampened), got {mid_retention:.3f}"
+    assert 0.45 <= mid_retention <= 0.65, f"Expected ~50-60% mid-band retention (40-50% dampened), got {mid_retention:.3f}"
 
 
 def test_face_normal_preserves_bc5_rg_channels_and_zero_blue():
@@ -234,13 +234,13 @@ def test_head_specular_lifts_g_roughness_only_and_keeps_rb_untouched():
     assert np.array_equal(out[:, :, 0], sp[:, :, 0])
     assert np.array_equal(out[:, :, 2], sp[:, :, 2])
 
-    # Oily cheek (G=84) lifted to 158 - (158 - 84) * 0.30 = 135.8 -> 136
-    assert abs(int(out[int(h * 0.50), int(w * 0.25), 1]) - 136) <= 1
+    # Oily cheek (G=84) lifted to 166 - (166 - 84) * 0.25 = 145.5 -> 146 (or 145)
+    assert abs(int(out[int(h * 0.50), int(w * 0.25), 1]) - 145) <= 1
 
-    # Lip center (G=46) lifted to 96 + (46 - 45) * 0.45 = 96.45 -> 96
-    assert 95 <= int(out[ly, lx, 1]) <= 98
+    # Lip center (G=46) lifted to 108 + (46 - 45) * 0.40 = 108.4 -> 108
+    assert 106 <= int(out[ly, lx, 1]) <= 110
 
-    # Matte region (G=170 >= 158) untouched
+    # Matte region (G=170 >= 166) untouched
     assert int(out[10, 10, 1]) == 170
 
     # Non-skin UV padding (R=0 <= 10) untouched
