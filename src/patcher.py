@@ -29,6 +29,7 @@ class ReplacementSpec:
     vfs_path: str
     data: bytes
     flags: int = 0x01
+    allow_compressed: bool = False
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -74,7 +75,7 @@ def apply_inplace_patch(
         entry = arc.find(spec.vfs_path)
         if entry is None:
             raise KeyError(f"Target VFS path not found in 0.pamt: {spec.vfs_path}")
-        if entry.compressed_size != entry.uncompressed_size:
+        if not spec.allow_compressed and entry.compressed_size != entry.uncompressed_size:
             raise ValueError(
                 f"Target {spec.vfs_path} is compressed (csz={entry.compressed_size} != usz={entry.uncompressed_size}); in-place requires raw entry"
             )

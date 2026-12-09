@@ -21,6 +21,7 @@ import time
 from typing import List, Tuple
 
 import cv2
+import lz4.block
 
 from enhance_textures import (
     decode_dds_to_png,
@@ -39,7 +40,15 @@ from patcher import (
     STATE_FILENAME,
     ReplacementSpec,
     apply_inplace_patch,
+    sha256_bytes,
     uninstall_inplace_patch,
+)
+from skeleton_patcher import (
+    TARGET_ADULT_PABC_PROFILES,
+    compress_lz4_exact_size,
+    enhance_pabc_proportions,
+    is_target_adult_pabc,
+    parse_pab_bone_hashes,
 )
 
 
@@ -221,45 +230,115 @@ def _read_vanilla_bytes(group_dir: str, arc: PamtArchive, entry: FileEntry) -> b
             if item["vfs_path"].lower() == entry.full_path.lower():
                 with open(backup_bin_path, "rb") as bf:
                     bf.seek(item["backup_offset"])
-                    return bf.read(item["size"])
-    return arc.read_uncompressed_dds(entry)
+                    data = bf.read(item["size"])
+                if len(data) != item["size"]:
+                    raise RuntimeError(f"Backup truncated for {item['vfs_path']}")
+                actual_sha = sha256_bytes(data)
+                if actual_sha != item["vanilla_sha256"]:
+                    raise RuntimeError(
+                        f"Backup checksum mismatch for {item['vfs_path']}: "
+                        f"expected {item['vanilla_sha256']}, got {actual_sha}"
+                    )
+                return data
+    paz_path = os.path.join(group_dir, f"{entry.paz_id}.paz")
+    with open(paz_path, "rb") as pf:
+        pf.seek(entry.paz_offset)
+        return pf.read(entry.compressed_size)
 
 
-def run_install(game_dir: str, workers: int = 6, limit: int = 0) -> None:
-    group_dir = os.path.join(game_dir, "0009")
-    texconv = find_texconv()
-    arc = PamtArchive(group_dir)
+def discover_target_body_pabcs(arc: PamtArchive) -> List[Tuple[FileEntry, str]]:
+    """Return list of (FileEntry, profile_name) for adult female nude/*.pabc variations."""
+    results: List[Tuple[FileEntry, str]] = []
+    for entry in arc.list_folder("character/binary/skeletonvariation/1_pc/2_phw/nude"):
+        if entry.ext.lower() != ".pabc":
+            continue
+        if is_target_adult_pabc(entry.name):
+            results.append((entry, TARGET_ADULT_PABC_PROFILES[entry.name.lower()]))
+    return results
 
-    targets = discover_target_textures(arc)
-    if limit > 0:
-        targets = targets[:limit]
 
-    counts = {}
-    for _, k in targets:
-        counts[k] = counts.get(k, 0) + 1
-    print(f"Discovered {len(targets)} target female textures: {counts}", flush=True)
+def build_body_pabc_replacements(group_dir: str, arc: PamtArchive) -> List[ReplacementSpec]:
+    """Build exact-size LZ4 replacements for all target adult female .pabc files."""
+    pab_entry = arc.find("character/model/1_pc/2_phw/phw_01.pab")
+    if pab_entry is None:
+        raise FileNotFoundError("Master female skeleton phw_01.pab not found in 0.pamt")
+    pab_comp = _read_vanilla_bytes(group_dir, arc, pab_entry)
+    pab_raw = (
+        lz4.block.decompress(pab_comp, uncompressed_size=pab_entry.uncompressed_size)
+        if pab_entry.compressed_size != pab_entry.uncompressed_size
+        else pab_comp
+    )
+    bone_hash_map = parse_pab_bone_hashes(pab_raw)
 
-    t0 = time.time()
+    targets = discover_target_body_pabcs(arc)
+    print(f"Discovered {len(targets)} target adult female body .pabc files.", flush=True)
     replacements: List[ReplacementSpec] = []
-    with tempfile.TemporaryDirectory(prefix="nax_spousebeauty_") as tmpdir:
-        jobs = []
-        for entry, kind in targets:
-            vanilla_dds = _read_vanilla_bytes(group_dir, arc, entry)
-            jobs.append((entry.full_path, entry.name, vanilla_dds, kind, tmpdir, texconv))
+    for entry, profile in targets:
+        is_compressed = entry.compressed_size != entry.uncompressed_size
+        vanilla_comp = _read_vanilla_bytes(group_dir, arc, entry)
+        vanilla_raw = (
+            lz4.block.decompress(vanilla_comp, uncompressed_size=entry.uncompressed_size)
+            if is_compressed
+            else vanilla_comp
+        )
+        new_raw = enhance_pabc_proportions(vanilla_raw, profile, bone_hash_map)
+        new_data = compress_lz4_exact_size(new_raw, entry.compressed_size) if is_compressed else new_raw
+        replacements.append(
+            ReplacementSpec(
+                vfs_path=entry.full_path,
+                data=new_data,
+                flags=entry.flags,
+                allow_compressed=is_compressed,
+            )
+        )
+    return replacements
 
-        done = 0
-        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-            for vfs_path, dds_bytes in pool.map(_process_one_texture, jobs):
-                replacements.append(ReplacementSpec(vfs_path=vfs_path, data=dds_bytes, flags=0x01))
-                done += 1
-                if done % 20 == 0 or done == len(jobs):
-                    elapsed = time.time() - t0
-                    print(f"  Processed {done}/{len(jobs)} textures ({elapsed:.1f}s)", flush=True)
+
+def run_install(
+    game_dir: str,
+    workers: int = 6,
+    limit: int = 0,
+    include_textures: bool = True,
+    include_body: bool = True,
+) -> None:
+    group_dir = os.path.join(game_dir, "0009")
+    arc = PamtArchive(group_dir)
+    replacements: List[ReplacementSpec] = []
+
+    if include_textures:
+        texconv = find_texconv()
+        targets = discover_target_textures(arc)
+        if limit > 0:
+            targets = targets[:limit]
+
+        counts = {}
+        for _, k in targets:
+            counts[k] = counts.get(k, 0) + 1
+        print(f"Discovered {len(targets)} target female textures: {counts}", flush=True)
+
+        t0 = time.time()
+        with tempfile.TemporaryDirectory(prefix="nax_spousebeauty_") as tmpdir:
+            jobs = []
+            for entry, kind in targets:
+                vanilla_dds = _read_vanilla_bytes(group_dir, arc, entry)
+                jobs.append((entry.full_path, entry.name, vanilla_dds, kind, tmpdir, texconv))
+
+            done = 0
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                for vfs_path, dds_bytes in pool.map(_process_one_texture, jobs):
+                    replacements.append(ReplacementSpec(vfs_path=vfs_path, data=dds_bytes, flags=0x01))
+                    done += 1
+                    if done % 20 == 0 or done == len(jobs):
+                        elapsed = time.time() - t0
+                        print(f"  Processed {done}/{len(jobs)} textures ({elapsed:.1f}s)", flush=True)
+
+    if include_body:
+        replacements.extend(build_body_pabc_replacements(group_dir, arc))
 
     print("Applying exact-size in-place patch (0009/0.pamt and meta/0.papgt untouched)...", flush=True)
     state = apply_inplace_patch(group_dir, replacements)
     print(
-        f"Installed Nax-SpouseBeauty: {state['patched_count']} textures patched in-place. "
+        f"Installed Nax-SpouseBeauty: {state['patched_count']} assets patched in-place. "
         f"0009/0.pamt and meta/0.papgt are 100% untouched.",
         flush=True,
     )
@@ -283,7 +362,7 @@ def run_status(game_dir: str) -> None:
         state = json.load(f)
     print(
         f"Status: INSTALLED ({state.get('mode', 'inplace')}) -> "
-        f"{state.get('patched_count', 0)} textures patched; 0.pamt untouched.",
+        f"{state.get('patched_count', 0)} assets patched; 0.pamt untouched.",
         flush=True,
     )
 
@@ -301,10 +380,19 @@ def main() -> int:
     group.add_argument("--status", action="store_true", help="Show current installation status")
     parser.add_argument("--workers", type=int, default=6, help="Parallel worker threads (default: 6)")
     parser.add_argument("--limit", type=int, default=0, help="Limit texture count (for quick smoke tests)")
+    body_group = parser.add_mutually_exclusive_group()
+    body_group.add_argument("--no-body", action="store_true", help="Skip adult female body proportion .pabc patches")
+    body_group.add_argument("--body-only", action="store_true", help="Patch only adult female body proportion .pabc files")
     args = parser.parse_args()
 
     if args.install:
-        run_install(args.game_dir, workers=args.workers, limit=args.limit)
+        run_install(
+            args.game_dir,
+            workers=args.workers,
+            limit=args.limit,
+            include_textures=not args.body_only,
+            include_body=not args.no_body,
+        )
     elif args.uninstall:
         run_uninstall(args.game_dir)
     elif args.status:
