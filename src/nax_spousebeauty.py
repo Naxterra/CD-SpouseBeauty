@@ -40,6 +40,9 @@ from patcher import (
     STATE_FILENAME,
     ReplacementSpec,
     apply_inplace_patch,
+    check_paz_writable,
+    cleanup_stale_state,
+    inspect_patch_state,
     sha256_bytes,
     uninstall_inplace_patch,
 )
@@ -302,14 +305,32 @@ def run_install(
     include_body: bool = True,
 ) -> None:
     group_dir = os.path.join(game_dir, "0009")
+    prior = inspect_patch_state(group_dir, check_hashes=True)
+    if prior["status"] in ("stale_game_update", "stale_corrupt", "reverted_vanilla"):
+        print(
+            f"Detected stale backup state ({prior['reason']}). "
+            f"Discarding old backup and reading fresh vanilla assets from current .paz archives.",
+            flush=True,
+        )
+        cleanup_stale_state(group_dir)
+
     arc = PamtArchive(group_dir)
     replacements: List[ReplacementSpec] = []
 
+    # Pre-flight check: verify all target .paz archives are writable before encoding textures
+    tex_targets: List[Tuple[FileEntry, str]] = []
+    if include_textures:
+        tex_targets = discover_target_textures(arc)
+        if limit > 0:
+            tex_targets = tex_targets[:limit]
+    pabc_targets = discover_target_body_pabcs(arc) if include_body else []
+    target_paz_ids = [e.paz_id for e, _ in tex_targets] + [e.paz_id for e, _ in pabc_targets]
+    if target_paz_ids:
+        check_paz_writable(group_dir, target_paz_ids)
+
     if include_textures:
         texconv = find_texconv()
-        targets = discover_target_textures(arc)
-        if limit > 0:
-            targets = targets[:limit]
+        targets = tex_targets
 
         counts = {}
         for _, k in targets:
@@ -346,6 +367,15 @@ def run_install(
 
 def run_uninstall(game_dir: str) -> None:
     group_dir = os.path.join(game_dir, "0009")
+    info = inspect_patch_state(group_dir, check_hashes=True)
+    if info["status"] in ("stale_game_update", "stale_corrupt"):
+        cleanup_stale_state(group_dir)
+        print(
+            f"Game update detected ({info['reason']}). "
+            f"Removed stale backup files without modifying updated .paz archives.",
+            flush=True,
+        )
+        return
     if uninstall_inplace_patch(group_dir):
         print("Uninstalled Nax-SpouseBeauty and restored exact byte-for-byte vanilla .paz data.", flush=True)
     else:
@@ -354,17 +384,30 @@ def run_uninstall(game_dir: str) -> None:
 
 def run_status(game_dir: str) -> None:
     group_dir = os.path.join(game_dir, "0009")
-    state_path = os.path.join(group_dir, STATE_FILENAME)
-    if not os.path.isfile(state_path):
+    info = inspect_patch_state(group_dir, check_hashes=True)
+    status = info["status"]
+    if status == "not_installed":
         print("Status: NOT INSTALLED (vanilla).", flush=True)
-        return
-    with open(state_path, "r", encoding="utf-8") as f:
-        state = json.load(f)
-    print(
-        f"Status: INSTALLED ({state.get('mode', 'inplace')}) -> "
-        f"{state.get('patched_count', 0)} assets patched; 0.pamt untouched.",
-        flush=True,
-    )
+    elif status == "installed":
+        print(
+            f"Status: INSTALLED (active) -> "
+            f"{info['active_count']}/{info['patched_count']} assets verified active; 0.pamt untouched.",
+            flush=True,
+        )
+    elif status == "stale_game_update":
+        print(
+            f"Status: STALE (game updated) -> {info['reason']} "
+            f"Mod is not active in-game. Run --install to re-apply cleanly.",
+            flush=True,
+        )
+    elif status == "reverted_vanilla":
+        print(
+            f"Status: REVERTED (vanilla on disk) -> {info['reason']} "
+            f"Run --install to re-apply cleanly.",
+            flush=True,
+        )
+    else:
+        print(f"Status: {status.upper()} -> {info['reason']}", flush=True)
 
 
 def main() -> int:

@@ -47,6 +47,155 @@ def sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
+def cleanup_stale_state(group_dir: str) -> None:
+    """Remove stale backup/state files without touching any .paz archive."""
+    for fname in (STATE_FILENAME, BACKUP_BIN_FILENAME):
+        path = os.path.join(group_dir, fname)
+        if os.path.isfile(path):
+            os.remove(path)
+
+
+def check_paz_writable(group_dir: str, paz_ids: List[int]) -> None:
+    """Verify every target .paz archive can be opened for read/write before heavy work."""
+    for paz_id in sorted(set(paz_ids)):
+        paz_path = os.path.join(group_dir, f"{paz_id}.paz")
+        try:
+            with open(paz_path, "r+b"):
+                pass
+        except PermissionError as exc:
+            raise PermissionError(
+                f"Cannot write to {paz_path} (file is locked or read-only; close Crimson Desert before installing)."
+            ) from exc
+
+
+def inspect_patch_state(group_dir: str, check_hashes: bool = True) -> Dict[str, object]:
+    """Inspect whether the in-place patch is installed, active, reverted, or stale after a game update."""
+    pamt_path = os.path.join(group_dir, "0.pamt")
+    backup_bin_path = os.path.join(group_dir, BACKUP_BIN_FILENAME)
+    state_path = os.path.join(group_dir, STATE_FILENAME)
+
+    has_state = os.path.isfile(state_path)
+    has_backup = os.path.isfile(backup_bin_path)
+    if not has_state and not has_backup:
+        return {
+            "status": "not_installed",
+            "patched_count": 0,
+            "active_count": 0,
+            "vanilla_count": 0,
+            "moved_count": 0,
+            "reason": "Not installed.",
+        }
+    if not has_state or not has_backup:
+        return {
+            "status": "stale_corrupt",
+            "patched_count": 0,
+            "active_count": 0,
+            "vanilla_count": 0,
+            "moved_count": 0,
+            "reason": "Incomplete backup/state files.",
+        }
+
+    with open(state_path, "r", encoding="utf-8") as f:
+        state = json.load(f)
+    entries = state.get("entries", [])
+
+    if not os.path.isfile(pamt_path):
+        raise FileNotFoundError(f"0.pamt not found in {group_dir}")
+
+    current_pamt_sha = sha256_file(pamt_path)
+    recorded_pamt_sha = state.get("pamt_sha256")
+    if recorded_pamt_sha and recorded_pamt_sha != current_pamt_sha:
+        return {
+            "status": "stale_game_update",
+            "patched_count": len(entries),
+            "active_count": 0,
+            "vanilla_count": 0,
+            "moved_count": len(entries),
+            "reason": "0.pamt changed since install (game updated).",
+        }
+
+    arc = PamtArchive(group_dir)
+    moved_count = 0
+    for item in entries:
+        entry = arc.find(item["vfs_path"])
+        if (
+            entry is None
+            or entry.paz_id != item["paz_id"]
+            or entry.paz_offset != item["paz_offset"]
+            or entry.compressed_size != item["size"]
+        ):
+            moved_count += 1
+
+    if moved_count > 0:
+        return {
+            "status": "stale_game_update",
+            "patched_count": len(entries),
+            "active_count": 0,
+            "vanilla_count": 0,
+            "moved_count": moved_count,
+            "reason": f"{moved_count}/{len(entries)} patched entries moved or changed in 0.pamt (game updated).",
+        }
+
+    if not check_hashes:
+        return {
+            "status": "installed",
+            "patched_count": len(entries),
+            "active_count": len(entries),
+            "vanilla_count": 0,
+            "moved_count": 0,
+            "reason": "State matches 0.pamt layout.",
+        }
+
+    active_count = 0
+    vanilla_count = 0
+    other_count = 0
+    by_paz: Dict[int, List[dict]] = {}
+    for item in entries:
+        by_paz.setdefault(item["paz_id"], []).append(item)
+
+    for paz_id, items in by_paz.items():
+        paz_path = os.path.join(group_dir, f"{paz_id}.paz")
+        if not os.path.isfile(paz_path):
+            other_count += len(items)
+            continue
+        with open(paz_path, "rb") as pf:
+            for item in items:
+                pf.seek(item["paz_offset"])
+                cur_bytes = pf.read(item["size"])
+                if len(cur_bytes) != item["size"]:
+                    other_count += 1
+                    continue
+                cur_sha = sha256_bytes(cur_bytes)
+                patched_sha = item.get("patched_sha256")
+                if patched_sha and cur_sha == patched_sha:
+                    active_count += 1
+                elif cur_sha == item["vanilla_sha256"]:
+                    vanilla_count += 1
+                elif patched_sha is None:
+                    active_count += 1
+                else:
+                    other_count += 1
+
+    if len(entries) > 0 and active_count == len(entries):
+        status = "installed"
+        reason = f"All {active_count} patched assets are active."
+    elif len(entries) > 0 and vanilla_count == len(entries):
+        status = "reverted_vanilla"
+        reason = f"All {vanilla_count} tracked slots currently hold vanilla bytes (reverted by game update or file verification)."
+    else:
+        status = "partial"
+        reason = f"Active: {active_count}, vanilla: {vanilla_count}, other: {other_count} out of {len(entries)}."
+
+    return {
+        "status": status,
+        "patched_count": len(entries),
+        "active_count": active_count,
+        "vanilla_count": vanilla_count,
+        "moved_count": 0,
+        "reason": reason,
+    }
+
+
 def apply_inplace_patch(
     group_dir: str,
     replacements: List[ReplacementSpec],
@@ -64,6 +213,12 @@ def apply_inplace_patch(
     if not os.path.isfile(pamt_path):
         raise FileNotFoundError(f"0.pamt not found in {group_dir}")
 
+    # Discard stale backup/state automatically if the game was updated or verified
+    prior_info = inspect_patch_state(group_dir, check_hashes=True)
+    if prior_info["status"] in ("stale_game_update", "stale_corrupt", "reverted_vanilla"):
+        cleanup_stale_state(group_dir)
+
+    pamt_sha = sha256_file(pamt_path)
     arc = PamtArchive(group_dir)
     backup_bin_path = os.path.join(group_dir, BACKUP_BIN_FILENAME)
     state_path = os.path.join(group_dir, STATE_FILENAME)
@@ -117,6 +272,7 @@ def apply_inplace_patch(
             orig_slices.append((paz_id, offset, cur_bytes))
 
             k = spec.vfs_path.lower()
+            patched_sha = sha256_bytes(spec.data)
             if k not in existing_entries:
                 bf.write(cur_bytes)
                 item = {
@@ -126,10 +282,13 @@ def apply_inplace_patch(
                     "size": size,
                     "backup_offset": backup_offset,
                     "vanilla_sha256": sha256_bytes(cur_bytes),
+                    "patched_sha256": patched_sha,
                 }
                 existing_entries[k] = item
                 new_backup_items.append(item)
                 backup_offset += size
+            else:
+                existing_entries[k]["patched_sha256"] = patched_sha
 
     # 3. Write replacements in-place, rolling back cleanly on any failure
     written_indices: List[int] = []
@@ -153,6 +312,7 @@ def apply_inplace_patch(
 
         state = {
             "mode": "inplace",
+            "pamt_sha256": pamt_sha,
             "patched_count": len(new_backup_items),
             "entries": new_backup_items,
         }
@@ -178,12 +338,23 @@ def apply_inplace_patch(
 
 
 def uninstall_inplace_patch(group_dir: str) -> bool:
-    """Restore exact byte-for-byte vanilla bytes into every patched .paz file."""
+    """Restore exact byte-for-byte vanilla bytes into every patched .paz file.
+
+    If a game update changed 0.pamt or moved .paz offsets, refuses to write old
+    backup bytes into the updated .paz files and cleans up the stale backup instead.
+    """
     backup_bin_path = os.path.join(group_dir, BACKUP_BIN_FILENAME)
     state_path = os.path.join(group_dir, STATE_FILENAME)
 
-    if not os.path.isfile(state_path) or not os.path.isfile(backup_bin_path):
+    info = inspect_patch_state(group_dir, check_hashes=True)
+    if info["status"] == "not_installed":
         return False
+    if info["status"] in ("stale_game_update", "stale_corrupt"):
+        cleanup_stale_state(group_dir)
+        return False
+    if info["status"] == "reverted_vanilla":
+        cleanup_stale_state(group_dir)
+        return True
 
     with open(state_path, "r", encoding="utf-8") as f:
         state = json.load(f)
