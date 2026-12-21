@@ -87,20 +87,26 @@ def test_pabc_par4_and_par5_proportion_scaling_updates_matrices_and_child_invers
 
     out4 = enhance_pabc_proportions(par4, "standard", bone_map)
     assert len(out4) == len(par4)
-    # Check Chest M0 diagonal & M2 scale = (1.09, 1.07, 1.07)
+    # Check Chest M0 diagonal & M2 scale = (1.18, 1.15, 1.15)
     fl_chest = struct.unpack_from("<48f", out4, 20 + 4)
-    assert abs(fl_chest[0] - 1.09) < 1e-5
-    assert abs(fl_chest[5] - 1.07) < 1e-5
-    assert abs(fl_chest[10] - 1.07) < 1e-5
-    assert abs(fl_chest[42] - 1.09) < 1e-5
-    assert abs(fl_chest[43] - 1.07) < 1e-5
-    assert abs(fl_chest[44] - 1.07) < 1e-5
+    assert abs(fl_chest[0] - 1.18) < 1e-5
+    assert abs(fl_chest[5] - 1.15) < 1e-5
+    assert abs(fl_chest[10] - 1.15) < 1e-5
+    assert abs(fl_chest[42] - 1.18) < 1e-5
+    assert abs(fl_chest[43] - 1.15) < 1e-5
+    assert abs(fl_chest[44] - 1.15) < 1e-5
 
-    # Check Chest_sub has scale (1.03, 1.02, 1.02) AND parent_inv (1/1.09, 1/1.07, 1/1.07)
+    # Check Chest_sub has scale (1.06, 1.05, 1.05) AND parent_inv (1/1.18, 1/1.15, 1/1.15)
     fl_sub = struct.unpack_from("<48f", out4, 20 + PABC_RECORD_SIZE + 4)
-    assert abs(fl_sub[42] - 1.03) < 1e-5
-    assert abs(fl_sub[45] - (1.0 / 1.09)) < 1e-5
-    assert abs(fl_sub[46] - (1.0 / 1.07)) < 1e-5
+    assert abs(fl_sub[42] - 1.06) < 1e-5
+    assert abs(fl_sub[45] - (1.0 / 1.18)) < 1e-5
+    assert abs(fl_sub[46] - (1.0 / 1.15)) < 1e-5
+
+    # Idempotency: applying enhance_pabc_proportions a second time must never double-stack scales
+    out4_twice = enhance_pabc_proportions(out4, "standard", bone_map)
+    fl_chest_twice = struct.unpack_from("<48f", out4_twice, 20 + 4)
+    assert abs(fl_chest_twice[0] - 1.18) < 1e-5
+    assert abs(fl_chest_twice[42] - 1.18) < 1e-5
 
     # Non-target bone (Bip01 Head) must remain bit-exact untouched
     head_off = 20 + 2 * PABC_RECORD_SIZE

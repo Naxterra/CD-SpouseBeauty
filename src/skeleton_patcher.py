@@ -39,34 +39,58 @@ TARGET_ADULT_PABC_PROFILES: Dict[str, str] = {
 # so proportions look naturally womanly and avoid clipping through robes or armor.
 PROPORTION_PROFILES: Dict[str, Dict[str, Tuple[float, float, float]]] = {
     "standard": {
-        "Bip01 L Chest": (1.09, 1.07, 1.07),
-        "Bip01 R Chest": (1.09, 1.07, 1.07),
-        "Bip01 L Chest_sub": (1.03, 1.02, 1.02),
-        "Bip01 R Chest_sub": (1.03, 1.02, 1.02),
-        "Bip01 Spine_Sub": (0.97, 0.97, 0.97),
-        "Bip01 Pelvis_Sub": (1.03, 1.03, 1.03),
-        "Bip01 L Hip": (1.04, 1.04, 1.03),
-        "Bip01 R Hip": (1.04, 1.04, 1.03),
+        "Bip01 L Chest": (1.18, 1.15, 1.15),
+        "Bip01 R Chest": (1.18, 1.15, 1.15),
+        "Bip01 L Chest_sub": (1.06, 1.05, 1.05),
+        "Bip01 R Chest_sub": (1.06, 1.05, 1.05),
+        "Bip01 Spine_Sub": (0.91, 0.90, 0.91),
+        "Bip01 Pelvis_Sub": (1.10, 1.10, 1.12),
+        "Bip01 L Pelvis_Sub": (1.08, 1.08, 1.08),
+        "Bip01 R Pelvis_Sub": (1.08, 1.08, 1.08),
+        "Bip01 L Hip": (1.16, 1.16, 1.18),
+        "Bip01 R Hip": (1.16, 1.16, 1.18),
+        "Bip01 L Thigh_Side": (1.14, 1.14, 1.14),
+        "Bip01 R Thigh_Side": (1.14, 1.14, 1.14),
+        "Bip01 L Thigh_Front": (1.12, 1.12, 1.12),
+        "Bip01 R Thigh_Front": (1.12, 1.12, 1.12),
+        "Bip01 L Thigh_In": (1.10, 1.10, 1.10),
+        "Bip01 R Thigh_In": (1.10, 1.10, 1.10),
     },
     "athletic": {
-        "Bip01 L Chest": (1.06, 1.06, 1.06),
-        "Bip01 R Chest": (1.06, 1.06, 1.06),
-        "Bip01 L Chest_sub": (1.02, 1.02, 1.02),
-        "Bip01 R Chest_sub": (1.02, 1.02, 1.02),
-        "Bip01 Spine_Sub": (0.97, 0.97, 0.97),
-        "Bip01 Pelvis_Sub": (1.02, 1.02, 1.02),
-        "Bip01 L Hip": (1.03, 1.03, 1.02),
-        "Bip01 R Hip": (1.03, 1.03, 1.02),
+        "Bip01 L Chest": (1.14, 1.12, 1.12),
+        "Bip01 R Chest": (1.14, 1.12, 1.12),
+        "Bip01 L Chest_sub": (1.04, 1.04, 1.04),
+        "Bip01 R Chest_sub": (1.04, 1.04, 1.04),
+        "Bip01 Spine_Sub": (0.92, 0.92, 0.92),
+        "Bip01 Pelvis_Sub": (1.08, 1.08, 1.10),
+        "Bip01 L Pelvis_Sub": (1.06, 1.06, 1.06),
+        "Bip01 R Pelvis_Sub": (1.06, 1.06, 1.06),
+        "Bip01 L Hip": (1.13, 1.13, 1.15),
+        "Bip01 R Hip": (1.13, 1.13, 1.15),
+        "Bip01 L Thigh_Side": (1.12, 1.12, 1.12),
+        "Bip01 R Thigh_Side": (1.12, 1.12, 1.12),
+        "Bip01 L Thigh_Front": (1.10, 1.10, 1.10),
+        "Bip01 R Thigh_Front": (1.10, 1.10, 1.10),
+        "Bip01 L Thigh_In": (1.08, 1.08, 1.08),
+        "Bip01 R Thigh_In": (1.08, 1.08, 1.08),
     },
     "slender": {
-        "Bip01 L Chest": (1.12, 1.10, 1.10),
-        "Bip01 R Chest": (1.12, 1.10, 1.10),
-        "Bip01 L Chest_sub": (1.04, 1.03, 1.03),
-        "Bip01 R Chest_sub": (1.04, 1.03, 1.03),
-        "Bip01 Spine_Sub": (0.98, 0.98, 0.98),
-        "Bip01 Pelvis_Sub": (1.03, 1.03, 1.03),
-        "Bip01 L Hip": (1.05, 1.05, 1.04),
-        "Bip01 R Hip": (1.05, 1.05, 1.04),
+        "Bip01 L Chest": (1.20, 1.16, 1.16),
+        "Bip01 R Chest": (1.20, 1.16, 1.16),
+        "Bip01 L Chest_sub": (1.06, 1.05, 1.05),
+        "Bip01 R Chest_sub": (1.06, 1.05, 1.05),
+        "Bip01 Spine_Sub": (0.92, 0.91, 0.92),
+        "Bip01 Pelvis_Sub": (1.10, 1.10, 1.12),
+        "Bip01 L Pelvis_Sub": (1.08, 1.08, 1.08),
+        "Bip01 R Pelvis_Sub": (1.08, 1.08, 1.08),
+        "Bip01 L Hip": (1.16, 1.16, 1.18),
+        "Bip01 R Hip": (1.16, 1.16, 1.18),
+        "Bip01 L Thigh_Side": (1.14, 1.14, 1.14),
+        "Bip01 R Thigh_Side": (1.14, 1.14, 1.14),
+        "Bip01 L Thigh_Front": (1.12, 1.12, 1.12),
+        "Bip01 R Thigh_Front": (1.12, 1.12, 1.12),
+        "Bip01 L Thigh_In": (1.10, 1.10, 1.10),
+        "Bip01 R Thigh_In": (1.10, 1.10, 1.10),
     },
 }
 
@@ -157,24 +181,29 @@ def enhance_pabc_proportions(
             fx, fy, fz = scales[bname]
             fl = list(struct.unpack_from("<48f", buf, rec_off + 4))
 
-            # Scale M0 basis rows 0, 1, 2 (indices 0..2, 4..6, 8..10)
-            for c in range(3):
-                fl[0 + c] *= fx
-                fl[4 + c] *= fy
-                fl[8 + c] *= fz
+            # Normalize existing M0 basis rows to unit length first so repeated patching
+            # can NEVER double-stack scales on top of an already-patched .pabc!
+            for row_idx, target_f in ((0, fx), (4, fy), (8, fz)):
+                r0, r1, r2 = fl[row_idx], fl[row_idx + 1], fl[row_idx + 2]
+                rlen = (r0 * r0 + r1 * r1 + r2 * r2) ** 0.5
+                if rlen > 1e-6:
+                    scale_ratio = target_f / rlen
+                    fl[row_idx] = r0 * scale_ratio
+                    fl[row_idx + 1] = r1 * scale_ratio
+                    fl[row_idx + 2] = r2 * scale_ratio
 
-            # Scale M2[10..13] explicit bone scale (fl[42], fl[43], fl[44])
-            fl[42] *= fx
-            fl[43] *= fy
-            fl[44] *= fz
+            # Set M2[10..13] explicit bone scale idempotently
+            fl[42] = fx
+            fl[43] = fy
+            fl[44] = fz
 
-            # Update M2[13..16] parent-inverse scale compensation if parent was also scaled
+            # Set M2[13..16] parent-inverse scale compensation idempotently
             parent_name = _CHILD_PARENT_BONE.get(bname)
             if parent_name and parent_name in scales:
                 pfx, pfy, pfz = scales[parent_name]
-                fl[45] /= pfx
-                fl[46] /= pfy
-                fl[47] /= pfz
+                fl[45] = 1.0 / pfx
+                fl[46] = 1.0 / pfy
+                fl[47] = 1.0 / pfz
 
             struct.pack_into("<48f", buf, rec_off + 4, *fl)
 
