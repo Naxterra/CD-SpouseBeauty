@@ -154,33 +154,36 @@ def enhance_face_diffuse(bgr: np.ndarray, upscale: int = 2) -> np.ndarray:
     # Soft-clip only extreme dark compression/capillary pits in the fine band; keep real pores crisp
     L_fine_clean = np.where(
         L_fine < -4.5,
-        -4.5 + (L_fine + 4.5) * 0.40,
-        L_fine * 1.22,
+        -4.5 + (L_fine + 4.5) * 0.45,
+        L_fine * 1.18,
     )
     L_fine_out = L_fine * (1.0 - skin_mask) + L_fine_clean * skin_mask
 
-    # Clean mid-frequency muddy dark mottling without flattening macro form or fine pores
-    L_mid_clean = np.where(L_mid < 0.0, L_mid * 0.34, L_mid * 0.72)
+    # Clean only harsh mid-frequency dark mottling while preserving natural organic skin depth
+    L_mid_clean = np.where(L_mid < 0.0, L_mid * 0.52, L_mid * 0.86)
     L_mid_out = L_mid * (1.0 - skin_mask) + L_mid_clean * skin_mask
 
     L_clean = L_macro + L_mid_out + L_fine_out
 
-    # Healthy luminous shadow lift (+3.0) and under-eye brightening (+5.5) with zero concealer flatness
-    L_new = L_clean + skin_mask * 3.0 + undereye * 5.5
-    b_new = b_new + undereye * 1.4
+    # Highlight-safe tonal curve: never blow out sunlit skin to flat white!
+    # Gently pull back over-bright highlights (L > 175) so HDR sunlight retains rich natural skin tone,
+    # and apply only restrained under-eye de-bruising (+2.0).
+    hi_pull = np.clip((L_clean - 175.0) / 45.0, 0.0, 1.0) * 3.2
+    L_new = L_clean - skin_mask * hi_pull + undereye * 2.0
+    b_new = b_new + undereye * 0.8 + skin_mask * 0.6
 
-    # 3. Micro-pore relief over healed dark pits + razor-sharp eyes, brows, and natural lip definition
+    # 3. Realistic micro-pore relief + razor-sharp eyes, brows, and natural lip texture
     dark_pit = np.clip((-L_mid - 1.5) / 6.0, 0.0, 1.0) * skin_mask
     pores = _generate_micro_pores(h, w, seed=101)
-    L_new = L_new + pores * (1.35 * dark_pit + 0.72 * skin_mask)
+    L_new = L_new + pores * (1.35 * dark_pit + 0.95 * skin_mask)
 
     eye_brow = np.clip(eyes + brows, 0.0, 1.0)
     L_blur_eb = cv2.GaussianBlur(L_new, (5, 5), 1.1)
-    L_new = L_new + eye_brow * (L_new - L_blur_eb) * 0.80
+    L_new = L_new + eye_brow * (L_new - L_blur_eb) * 0.75
 
     L_blur_lip = cv2.GaussianBlur(L_new, (5, 5), 1.2)
-    L_new = L_new + lips * (L_new - L_blur_lip) * 0.38
-    a_new = a_new + lips * 2.2
+    L_new = L_new + lips * (L_new - L_blur_lip) * 0.35
+    a_new = a_new + lips * 1.4
 
     lab_out = np.stack(
         [
@@ -354,24 +357,27 @@ def enhance_body_diffuse(bgr: np.ndarray, upscale: int = 2) -> np.ndarray:
     lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(np.float32)
     L, a, b = lab[:, :, 0], lab[:, :, 1], lab[:, :, 2]
 
-    # Clean muddy brownish-grey spots and DXT1 banding on body skin
+    # Clean muddy brownish-grey spots and DXT1 banding while preserving real body skin texture
     k_med = max(17, int(w * 0.008) | 1)
     a_smooth = cv2.GaussianBlur(a, (k_med, k_med), 0)
     b_smooth = cv2.GaussianBlur(b, (k_med, k_med), 0)
 
-    L_half = cv2.resize(L, (w // 2, h // 2), interpolation=cv2.INTER_AREA)
-    L_bilat = cv2.bilateralFilter(L_half, d=11, sigmaColor=12.0, sigmaSpace=12.0)
-    L_bilat = cv2.resize(L_bilat, (w, h), interpolation=cv2.INTER_LINEAR)
+    scale = max(1, upscale)
+    L_fine_lp = cv2.GaussianBlur(L, (0, 0), sigmaX=1.6 * scale)
+    L_macro = cv2.GaussianBlur(L, (0, 0), sigmaX=10.0 * scale)
+    L_fine = L - L_fine_lp
+    L_mid = L_fine_lp - L_macro
 
-    L_detail = L - L_bilat
-    L_clean = L_bilat + np.where(L_detail < 0, L_detail * 0.25, L_detail * 0.45)
-
+    # Preserve 100% of real fine body pores and 65% of organic mid-band skin tone
+    L_clean = L_macro + np.where(L_mid < 0.0, L_mid * 0.60, L_mid * 0.85) + L_fine * 1.12
     pores = _generate_micro_pores(h, w, seed=303)
-    L_clean = L_clean + pores * 1.1
+    L_clean = L_clean + pores * 0.95
 
-    L_new = L * (1.0 - valid * 0.85) + L_clean * (valid * 0.85) + valid * 3.5
-    a_new = a * (1.0 - valid * 0.80) + a_smooth * (valid * 0.80) + valid * 0.6
-    b_new = b * (1.0 - valid * 0.80) + b_smooth * (valid * 0.80) + valid * 1.4
+    # Highlight-safe tonal richness: prevent blown-out porcelain white in direct sunlight
+    hi_pull = np.clip((L_clean - 172.0) / 45.0, 0.0, 1.0) * 3.5
+    L_new = L * (1.0 - valid * 0.85) + (L_clean - hi_pull) * (valid * 0.85)
+    a_new = a * (1.0 - valid * 0.65) + a_smooth * (valid * 0.65) + valid * 0.5
+    b_new = b * (1.0 - valid * 0.65) + b_smooth * (valid * 0.65) + valid * 1.2
 
     lab_out = np.stack(
         [
