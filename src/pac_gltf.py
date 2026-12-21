@@ -692,8 +692,8 @@ def import_glb_to_pac(
     lod_idxs_by_level: List[List[int]] = [[] for _ in range(num_lods)]
     all_positions: List[Tuple[float, float, float]] = []
 
-    # Grid divisions for LOD 1, LOD 2, LOD 3 spatial clustering
-    lod_grid_divs = (0, 64, 32, 16)
+    # Grid divisions for LOD 1, LOD 2, LOD 3 spatial clustering (matches vanilla ~40% / ~14% / ~4% LOD ratios)
+    lod_grid_divs = (0, 36, 18, 10)
 
     meta_subs = meta.get("submeshes", []) if meta else []
     for s_idx, (default_name, prim) in enumerate(all_prims):
