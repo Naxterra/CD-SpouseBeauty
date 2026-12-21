@@ -247,9 +247,12 @@ def test_pack_pac_to_target_size_hits_exact_byte_count():
     bone_map = {b.bone_hash: b.name for b in bones}
     pac = _make_synthetic_pac(bones)
     uncomp = serialize_pac(pac, recompute_offsets=True)
-    # 1. Target smaller than uncompressed size -> selective LZ4 compression
+    # 1a. Target smaller than uncompressed size without larger max_uncompressed_size -> rejected (prevents engine heap overflow)
     target_small = len(uncomp) - 120
-    packed_small = pack_pac_to_target_size(pac, target_small)
+    assert pack_pac_to_target_size(pac, target_small) is None
+
+    # 1b. Target smaller than uncompressed size with explicit max_uncompressed_size >= uncomp -> selective LZ4 compression
+    packed_small = pack_pac_to_target_size(pac, target_small, max_uncompressed_size=len(uncomp))
     assert packed_small is not None
     assert len(packed_small) == target_small
     assert len(parse_pac(packed_small, bone_map=bone_map).lod_buffers[-1].vertices) == 4

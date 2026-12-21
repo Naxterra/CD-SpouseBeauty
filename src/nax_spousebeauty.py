@@ -451,7 +451,7 @@ def run_import_pac(
     )
     packed_uncomp = serialize_pac(custom_pac, exact_lz4_sizes=False, recompute_offsets=True)
     exact_fit = (
-        pack_pac_to_target_size(custom_pac, entry.compressed_size)
+        pack_pac_to_target_size(custom_pac, entry.compressed_size, max_uncompressed_size=entry.uncompressed_size)
         if len(packed_uncomp) <= entry.uncompressed_size
         else None
     )
@@ -487,7 +487,9 @@ def run_install_pac(game_dir: str, pac_path: str, target_vfs_path: str) -> None:
     if len(raw_bytes) == entry.compressed_size and uncomp_total <= entry.uncompressed_size:
         exact_bytes = raw_bytes
     elif uncomp_total <= entry.uncompressed_size:
-        exact_bytes = pack_pac_to_target_size(custom_pac, entry.compressed_size)
+        exact_bytes = pack_pac_to_target_size(
+            custom_pac, entry.compressed_size, max_uncompressed_size=entry.uncompressed_size
+        )
 
     if exact_bytes is not None:
         check_paz_writable(group_dir, [entry.paz_id])

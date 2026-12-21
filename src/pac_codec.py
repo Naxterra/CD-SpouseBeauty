@@ -567,11 +567,17 @@ def serialize_pac(
     return bytes(out)
 
 
-def pack_pac_to_target_size(pac: PacFile, target_size: int) -> Optional[bytes]:
+def pack_pac_to_target_size(
+    pac: PacFile,
+    target_size: int,
+    max_uncompressed_size: Optional[int] = None,
+) -> Optional[bytes]:
     """Pack a PacFile to exact target_size bytes using selective LZ4 chunk compression.
 
     Returns exact target_size bytes when achievable (enabling zero-pamt-touch in-place
-    .paz patching), or None if even full LZ4-HC compression exceeds target_size.
+    .paz patching), or None if the uncompressed size exceeds max_uncompressed_size
+    (which would overflow the engine's 0.pamt-allocated buffer at runtime) or if even
+    full LZ4-HC compression exceeds target_size.
     """
     recompute_lod_offsets(pac)
     raw_blobs: Dict[int, bytes] = {0: _build_chunk0_bytes(pac)}
@@ -580,6 +586,9 @@ def pack_pac_to_target_size(pac: PacFile, target_size: int) -> Optional[bytes]:
 
     present = sorted(raw_blobs.keys())
     uncomp_total = PAC_HEADER_SIZE + sum(len(raw_blobs[i]) for i in present)
+    uncomp_limit = target_size if max_uncompressed_size is None else max_uncompressed_size
+    if uncomp_total > uncomp_limit:
+        return None
     if uncomp_total <= target_size:
         # Exact uncompressed match (or pad trailing zero bytes onto Chunk 0's post_aabb_blob
         # and recompute LOD offsets so csz == usz == target_size with 0.pamt 100% untouched).
