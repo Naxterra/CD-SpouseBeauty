@@ -33,4 +33,4 @@ python .\src\nax_spousebeauty.py --game-dir "<Path to Crimson Desert>" --status
 
 ## License
 
-Licensed under the Nax Source-Available License 1.0. See `LICENSE` and `THIRD-PARTY-NOTICES.txt`.
+Licensed under the Nax Source-Available License 1.1. See `LICENSE` and `THIRD-PARTY-NOTICES.txt`.
