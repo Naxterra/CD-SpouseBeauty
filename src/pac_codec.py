@@ -580,15 +580,29 @@ def pack_pac_to_target_size(pac: PacFile, target_size: int) -> Optional[bytes]:
 
     present = sorted(raw_blobs.keys())
     uncomp_total = PAC_HEADER_SIZE + sum(len(raw_blobs[i]) for i in present)
-    if uncomp_total == target_size:
-        # Exact uncompressed match
+    if uncomp_total <= target_size:
+        # Exact uncompressed match (or pad trailing zero bytes onto Chunk 0's post_aabb_blob
+        # and recompute LOD offsets so csz == usz == target_size with 0.pamt 100% untouched).
+        pad_bytes = target_size - uncomp_total
+        if pad_bytes > 0:
+            orig_post = pac.post_aabb_blob
+            try:
+                pac.post_aabb_blob = orig_post + (b"\x00" * pad_bytes)
+                recompute_lod_offsets(pac)
+                raw_blobs[0] = _build_chunk0_bytes(pac)
+            finally:
+                pac.post_aabb_blob = orig_post
+                recompute_lod_offsets(pac)
         slots = [(0, len(raw_blobs[i])) if i in raw_blobs else (0, 0) for i in range(PAC_MAX_CHUNKS)]
         out = bytearray(b"PAR " + pac.version_bytes + struct.pack("<Q", pac.timestamp))
         for csz, usz in slots:
             out.extend(struct.pack("<II", csz, usz))
         for i in present:
             out.extend(raw_blobs[i])
-        return bytes(out)
+        result = bytes(out)
+        if len(result) != target_size:
+            raise RuntimeError(f"Internal uncompressed pad mismatch: {len(result)} != {target_size}")
+        return result
 
     # Pre-compute LZ4-HC compressed sizes for all present chunks
     hc_blobs: Dict[int, bytes] = {

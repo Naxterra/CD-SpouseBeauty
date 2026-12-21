@@ -247,13 +247,20 @@ def test_pack_pac_to_target_size_hits_exact_byte_count():
     bone_map = {b.bone_hash: b.name for b in bones}
     pac = _make_synthetic_pac(bones)
     uncomp = serialize_pac(pac, recompute_offsets=True)
-    # Request a target smaller than uncompressed size so selective LZ4 compression kicks in
-    target = len(uncomp) - 120
-    packed = pack_pac_to_target_size(pac, target)
-    assert packed is not None
-    assert len(packed) == target
-    reparsed = parse_pac(packed, bone_map=bone_map)
-    assert len(reparsed.lod_buffers[-1].vertices) == 4
+    # 1. Target smaller than uncompressed size -> selective LZ4 compression
+    target_small = len(uncomp) - 120
+    packed_small = pack_pac_to_target_size(pac, target_small)
+    assert packed_small is not None
+    assert len(packed_small) == target_small
+    assert len(parse_pac(packed_small, bone_map=bone_map).lod_buffers[-1].vertices) == 4
+    # 2. Target larger than uncompressed size -> Chunk 0 zero-padding + shifted LOD offsets
+    target_large = len(uncomp) + 256
+    packed_large = pack_pac_to_target_size(pac, target_large)
+    assert packed_large is not None
+    assert len(packed_large) == target_large
+    reparsed_large = parse_pac(packed_large, bone_map=bone_map)
+    assert len(reparsed_large.lod_buffers[-1].vertices) == 4
+    assert reparsed_large.lod_vb_offsets[0] == pac.lod_vb_offsets[0] + 256
 
 
 def test_append_paz_patch_aligns_updates_pamt_and_restores_vanilla(tmp_path):
