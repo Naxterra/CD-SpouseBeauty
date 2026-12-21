@@ -22,6 +22,8 @@ from pamt import PamtArchive
 
 BACKUP_BIN_FILENAME = "nax_beauty_backup.bin"
 STATE_FILENAME = "nax_beauty_state.json"
+PAMT_BACKUP_FILENAME = "0.pamt.nax_beauty_bak"
+APPEND_STATE_FILENAME = "nax_beauty_append_state.json"
 
 
 @dataclass
@@ -68,21 +70,83 @@ def check_paz_writable(group_dir: str, paz_ids: List[int]) -> None:
             ) from exc
 
 
+def _inspect_append_paz_state(group_dir: str) -> Dict[str, object]:
+    """Inspect append-paz patch state (if any)."""
+    pamt_path = os.path.join(group_dir, "0.pamt")
+    pamt_bak_path = os.path.join(group_dir, PAMT_BACKUP_FILENAME)
+    append_state_path = os.path.join(group_dir, APPEND_STATE_FILENAME)
+    has_state = os.path.isfile(append_state_path)
+    has_bak = os.path.isfile(pamt_bak_path)
+    if not has_state and not has_bak:
+        return {"status": "not_installed", "count": 0, "custom_paz_id": None}
+    if not has_state or not has_bak:
+        return {"status": "stale_corrupt", "count": 0, "custom_paz_id": None}
+    try:
+        with open(append_state_path, "r", encoding="utf-8") as sf:
+            st = json.load(sf)
+    except (OSError, json.JSONDecodeError):
+        return {"status": "stale_corrupt", "count": 0, "custom_paz_id": None}
+    if not os.path.isfile(pamt_path):
+        return {"status": "stale_corrupt", "count": 0, "custom_paz_id": None}
+    cur_sha = sha256_file(pamt_path)
+    if cur_sha != st.get("patched_pamt_sha256"):
+        return {
+            "status": "stale_game_update",
+            "count": len(st.get("entries", [])),
+            "custom_paz_id": st.get("custom_paz_id"),
+            "vanilla_pamt_sha256": st.get("vanilla_pamt_sha256"),
+        }
+    return {
+        "status": "installed",
+        "count": len(st.get("entries", [])),
+        "custom_paz_id": st.get("custom_paz_id"),
+        "vanilla_pamt_sha256": st.get("vanilla_pamt_sha256"),
+        "patched_pamt_sha256": st.get("patched_pamt_sha256"),
+    }
+
+
 def inspect_patch_state(group_dir: str, check_hashes: bool = True) -> Dict[str, object]:
-    """Inspect whether the in-place patch is installed, active, reverted, or stale after a game update."""
+    """Inspect whether in-place and/or append-paz patches are installed, active, reverted, or stale."""
     pamt_path = os.path.join(group_dir, "0.pamt")
     backup_bin_path = os.path.join(group_dir, BACKUP_BIN_FILENAME)
     state_path = os.path.join(group_dir, STATE_FILENAME)
+    append_info = _inspect_append_paz_state(group_dir)
 
     has_state = os.path.isfile(state_path)
     has_backup = os.path.isfile(backup_bin_path)
     if not has_state and not has_backup:
+        if append_info["status"] == "installed":
+            return {
+                "status": "installed",
+                "patched_count": append_info["count"],
+                "active_count": append_info["count"],
+                "vanilla_count": 0,
+                "moved_count": 0,
+                "append_count": append_info["count"],
+                "pamt_modified": True,
+                "reason": f"{append_info['count']} custom asset(s) active via append-paz ({append_info['custom_paz_id']}.paz).",
+            }
+        if append_info["status"] in ("stale_game_update", "stale_corrupt"):
+            return {
+                "status": append_info["status"],
+                "patched_count": append_info["count"],
+                "active_count": 0,
+                "vanilla_count": 0,
+                "moved_count": append_info["count"],
+                "append_count": append_info["count"],
+                "pamt_modified": False,
+                "reason": "0.pamt changed since append-paz install (game updated)."
+                if append_info["status"] == "stale_game_update"
+                else "Incomplete append-paz backup/state files.",
+            }
         return {
             "status": "not_installed",
             "patched_count": 0,
             "active_count": 0,
             "vanilla_count": 0,
             "moved_count": 0,
+            "append_count": 0,
+            "pamt_modified": False,
             "reason": "Not installed.",
         }
     if not has_state or not has_backup:
@@ -92,6 +156,8 @@ def inspect_patch_state(group_dir: str, check_hashes: bool = True) -> Dict[str, 
             "active_count": 0,
             "vanilla_count": 0,
             "moved_count": 0,
+            "append_count": append_info["count"],
+            "pamt_modified": append_info["status"] == "installed",
             "reason": "Incomplete backup/state files.",
         }
 
@@ -104,17 +170,28 @@ def inspect_patch_state(group_dir: str, check_hashes: bool = True) -> Dict[str, 
 
     current_pamt_sha = sha256_file(pamt_path)
     recorded_pamt_sha = state.get("pamt_sha256")
-    if recorded_pamt_sha and recorded_pamt_sha != current_pamt_sha:
+    own_append_active = (
+        append_info["status"] == "installed"
+        and append_info.get("patched_pamt_sha256") == current_pamt_sha
+        and append_info.get("vanilla_pamt_sha256") == recorded_pamt_sha
+    )
+    if recorded_pamt_sha and recorded_pamt_sha != current_pamt_sha and not own_append_active:
         return {
             "status": "stale_game_update",
             "patched_count": len(entries),
             "active_count": 0,
             "vanilla_count": 0,
             "moved_count": len(entries),
+            "append_count": append_info["count"],
+            "pamt_modified": False,
             "reason": "0.pamt changed since install (game updated).",
         }
 
-    arc = PamtArchive(group_dir)
+    arc = (
+        PamtArchive(group_dir, pamt_path=os.path.join(group_dir, PAMT_BACKUP_FILENAME))
+        if own_append_active
+        else PamtArchive(group_dir)
+    )
     moved_count = 0
     for item in entries:
         entry = arc.find(item["vfs_path"])
@@ -133,6 +210,8 @@ def inspect_patch_state(group_dir: str, check_hashes: bool = True) -> Dict[str, 
             "active_count": 0,
             "vanilla_count": 0,
             "moved_count": moved_count,
+            "append_count": append_info["count"],
+            "pamt_modified": own_append_active,
             "reason": f"{moved_count}/{len(entries)} patched entries moved or changed in 0.pamt (game updated).",
         }
 
@@ -143,6 +222,8 @@ def inspect_patch_state(group_dir: str, check_hashes: bool = True) -> Dict[str, 
             "active_count": len(entries),
             "vanilla_count": 0,
             "moved_count": 0,
+            "append_count": append_info["count"] if own_append_active else 0,
+            "pamt_modified": own_append_active,
             "reason": "State matches 0.pamt layout.",
         }
 
@@ -192,6 +273,8 @@ def inspect_patch_state(group_dir: str, check_hashes: bool = True) -> Dict[str, 
         "active_count": active_count,
         "vanilla_count": vanilla_count,
         "moved_count": 0,
+        "append_count": append_info["count"] if own_append_active else 0,
+        "pamt_modified": own_append_active,
         "reason": reason,
     }
 
@@ -218,8 +301,18 @@ def apply_inplace_patch(
     if prior_info["status"] in ("stale_game_update", "stale_corrupt", "reverted_vanilla"):
         cleanup_stale_state(group_dir)
 
-    pamt_sha = sha256_file(pamt_path)
-    arc = PamtArchive(group_dir)
+    # Always anchor pamt_sha and vanilla FileEntry lookups to the pristine vanilla 0.pamt
+    # (never write in-place into a custom append-paz archive).
+    append_info = _inspect_append_paz_state(group_dir)
+    if append_info["status"] == "installed":
+        vanilla_pamt_path = os.path.join(group_dir, PAMT_BACKUP_FILENAME)
+        pamt_sha = sha256_file(vanilla_pamt_path)
+        arc = PamtArchive(group_dir, pamt_path=vanilla_pamt_path)
+        forbidden_paz_id = append_info.get("custom_paz_id")
+    else:
+        pamt_sha = sha256_file(pamt_path)
+        arc = PamtArchive(group_dir)
+        forbidden_paz_id = None
     backup_bin_path = os.path.join(group_dir, BACKUP_BIN_FILENAME)
     state_path = os.path.join(group_dir, STATE_FILENAME)
 
@@ -230,6 +323,8 @@ def apply_inplace_patch(
         entry = arc.find(spec.vfs_path)
         if entry is None:
             raise KeyError(f"Target VFS path not found in 0.pamt: {spec.vfs_path}")
+        if forbidden_paz_id is not None and entry.paz_id == forbidden_paz_id:
+            raise ValueError(f"Refusing to apply in-place patch into custom append-paz {forbidden_paz_id}.paz")
         if not spec.allow_compressed and entry.compressed_size != entry.uncompressed_size:
             raise ValueError(
                 f"Target {spec.vfs_path} is compressed (csz={entry.compressed_size} != usz={entry.uncompressed_size}); in-place requires raw entry"
@@ -386,3 +481,267 @@ def uninstall_inplace_patch(group_dir: str) -> bool:
     os.remove(state_path)
     os.remove(backup_bin_path)
     return True
+
+
+def apply_append_paz_patch(
+    group_dir: str,
+    replacements: List[Tuple[str, bytes, int, Optional[int]]],
+    _fail_before_swap: bool = False,
+) -> Dict[str, object]:
+    """Safely patch oversized assets by writing a new 16-byte-aligned .paz and updating 0.pamt.
+
+    Each item in replacements is (vfs_path, data_bytes, uncompressed_size, optional_flags).
+    Never modifies vanilla 0.paz..N.paz files. Preserves a pristine 0.pamt.nax_beauty_bak
+    with SHA-256 verification, merges previously append-patched entries on repeat installs,
+    resets stale backup state after a game update, and rolls back completely on any failure.
+    """
+    if not replacements:
+        raise ValueError("No replacements provided")
+
+    pamt_path = os.path.join(group_dir, "0.pamt")
+    pamt_bak_path = os.path.join(group_dir, PAMT_BACKUP_FILENAME)
+    append_state_path = os.path.join(group_dir, APPEND_STATE_FILENAME)
+    if not os.path.isfile(pamt_path):
+        raise FileNotFoundError(f"0.pamt not found in {group_dir}")
+
+    # Pre-check 0.pamt writability before doing any work
+    try:
+        with open(pamt_path, "r+b"):
+            pass
+    except PermissionError as exc:
+        raise PermissionError(
+            f"Cannot write to {pamt_path} (file is locked or read-only; close Crimson Desert before installing)."
+        ) from exc
+
+    # Detect stale append-paz state after a game update and discard it before reading fresh vanilla 0.pamt
+    prior_append = _inspect_append_paz_state(group_dir)
+    if prior_append["status"] in ("stale_game_update", "stale_corrupt"):
+        if prior_append.get("custom_paz_id") is not None:
+            stale_paz = os.path.join(group_dir, f"{prior_append['custom_paz_id']}.paz")
+            if os.path.isfile(stale_paz):
+                os.remove(stale_paz)
+        for p in (pamt_bak_path, append_state_path):
+            if os.path.isfile(p):
+                os.remove(p)
+        prior_append = {"status": "not_installed", "count": 0, "custom_paz_id": None}
+
+    # Create pristine 0.pamt backup on first append-paz install
+    created_backup = False
+    if not os.path.isfile(pamt_bak_path):
+        with open(pamt_path, "rb") as src:
+            vanilla_pamt = src.read()
+        with open(pamt_bak_path, "wb") as dst:
+            dst.write(vanilla_pamt)
+        vanilla_pamt_sha = sha256_bytes(vanilla_pamt)
+        created_backup = True
+    else:
+        vanilla_pamt_sha = sha256_file(pamt_bak_path)
+
+    # Always base new 0.pamt on the pristine vanilla backup
+    arc = PamtArchive(group_dir, pamt_path=pamt_bak_path)
+
+    # Collect existing append-paz entries to preserve unreplaced assets on repeat installs
+    merged_map: Dict[str, Tuple[str, bytes, int, Optional[int]]] = {}
+    prev_custom_paz_id: Optional[int] = None
+    if prior_append["status"] == "installed":
+        with open(append_state_path, "r", encoding="utf-8") as sf:
+            prev_state = json.load(sf)
+        prev_custom_paz_id = int(prev_state["custom_paz_id"])
+        prev_paz_path = os.path.join(group_dir, f"{prev_custom_paz_id}.paz")
+        if os.path.isfile(prev_paz_path):
+            with open(prev_paz_path, "rb") as pf:
+                for item in prev_state.get("entries", []):
+                    pf.seek(item["paz_offset"])
+                    old_bytes = pf.read(item["compressed_size"])
+                    if len(old_bytes) == item["compressed_size"]:
+                        merged_map[item["vfs_path"].lower()] = (
+                            item["vfs_path"],
+                            old_bytes,
+                            int(item["uncompressed_size"]),
+                            item.get("flags"),
+                        )
+
+    # Validate incoming replacements and merge over any prior entries for the same path
+    seen_new = set()
+    for vfs_path, data, usz, opt_flags in replacements:
+        key = vfs_path.lower()
+        if key in seen_new:
+            raise ValueError(f"Duplicate replacement for VFS path: {vfs_path}")
+        seen_new.add(key)
+        if usz < len(data):
+            raise ValueError(f"Invalid uncompressed_size ({usz}) < compressed_size ({len(data)}) for {vfs_path}")
+        merged_map[key] = (vfs_path, data, usz, opt_flags)
+
+    max_vanilla_id = max(info.paz_id for info in arc.paz_list)
+    custom_paz_id = prev_custom_paz_id if prev_custom_paz_id is not None else (max_vanilla_id + 1)
+    custom_paz_path = os.path.join(group_dir, f"{custom_paz_id}.paz")
+    tmp_paz_path = custom_paz_path + ".tmp"
+    bak_paz_path = custom_paz_path + ".bak_tmp"
+    tmp_pamt_path = pamt_path + ".tmp"
+    bak_pamt_cur_path = pamt_path + ".cur_tmp"
+
+    resolved = []
+    for vfs_path, data, usz, opt_flags in merged_map.values():
+        entry = arc.find(vfs_path)
+        if entry is None:
+            raise KeyError(f"Target VFS path not found in 0.pamt: {vfs_path}")
+        resolved.append((entry, data, usz, opt_flags))
+
+    # Build 16-byte-aligned custom .paz payload
+    paz_buf = bytearray()
+    entry_records = []
+    for entry, data, usz, opt_flags in resolved:
+        while len(paz_buf) % 16 != 0:
+            paz_buf.append(0)
+        offset = len(paz_buf)
+        paz_buf.extend(data)
+        entry_records.append((entry, offset, len(data), usz, opt_flags))
+    while len(paz_buf) % 16 != 0:
+        paz_buf.append(0)
+
+    arc.add_paz_entry(custom_paz_id, 0, len(paz_buf))
+    state_entries = []
+    for entry, offset, csz, usz, opt_flags in entry_records:
+        effective_flags = entry.flags if opt_flags is None else opt_flags
+        arc.patch_file_record(entry, custom_paz_id, offset, csz, usz, new_flags=effective_flags)
+        state_entries.append(
+            {
+                "vfs_path": entry.full_path,
+                "paz_id": custom_paz_id,
+                "paz_offset": offset,
+                "compressed_size": csz,
+                "uncompressed_size": usz,
+                "flags": effective_flags,
+                "patched_sha256": sha256_bytes(paz_buf[offset : offset + csz]),
+            }
+        )
+
+    paz_swapped = False
+    pamt_swapped = False
+    had_prev_paz = os.path.isfile(custom_paz_path)
+    try:
+        with open(tmp_paz_path, "wb") as pf:
+            pf.write(paz_buf)
+        with open(tmp_pamt_path, "wb") as mf:
+            mf.write(arc.raw)
+
+        # Round-trip verify the new 0.pamt before atomic swap
+        check_arc = PamtArchive(group_dir, pamt_path=tmp_pamt_path)
+        if check_arc.total_files != arc.total_files:
+            raise RuntimeError("Round-trip 0.pamt total_files mismatch")
+        paz_sizes = {info.paz_id: info.paz_size for info in check_arc.paz_list}
+        if paz_sizes.get(custom_paz_id) != len(paz_buf):
+            raise RuntimeError("Round-trip 0.pamt custom paz_size mismatch")
+        for item in state_entries:
+            ce = check_arc.find(item["vfs_path"])
+            if ce is None or ce.paz_id != custom_paz_id or ce.paz_offset != item["paz_offset"]:
+                raise RuntimeError(f"Round-trip 0.pamt entry mismatch for {item['vfs_path']}")
+
+        if _fail_before_swap:
+            raise IOError("Injected test failure before atomic 0.pamt swap")
+
+        # Snapshot current files for full rollback if either replace fails
+        if had_prev_paz:
+            with open(custom_paz_path, "rb") as src, open(bak_paz_path, "wb") as dst:
+                dst.write(src.read())
+        with open(pamt_path, "rb") as src, open(bak_pamt_cur_path, "wb") as dst:
+            dst.write(src.read())
+
+        os.replace(tmp_paz_path, custom_paz_path)
+        paz_swapped = True
+        os.replace(tmp_pamt_path, pamt_path)
+        pamt_swapped = True
+
+        state = {
+            "mode": "append_paz",
+            "custom_paz_id": custom_paz_id,
+            "custom_paz_size": len(paz_buf),
+            "vanilla_pamt_sha256": vanilla_pamt_sha,
+            "patched_pamt_sha256": sha256_file(pamt_path),
+            "patched_count": len(state_entries),
+            "entries": state_entries,
+        }
+        tmp_state = append_state_path + ".tmp"
+        with open(tmp_state, "w", encoding="utf-8") as sf:
+            json.dump(state, sf, indent=2)
+        os.replace(tmp_state, append_state_path)
+
+        for cleanup_p in (bak_paz_path, bak_pamt_cur_path):
+            if os.path.isfile(cleanup_p):
+                os.remove(cleanup_p)
+        return state
+    except Exception:
+        if pamt_swapped and os.path.isfile(bak_pamt_cur_path):
+            try:
+                os.replace(bak_pamt_cur_path, pamt_path)
+            except OSError:
+                pass
+        if paz_swapped:
+            if had_prev_paz and os.path.isfile(bak_paz_path):
+                try:
+                    os.replace(bak_paz_path, custom_paz_path)
+                except OSError:
+                    pass
+            elif os.path.isfile(custom_paz_path):
+                try:
+                    os.remove(custom_paz_path)
+                except OSError:
+                    pass
+        for p in (tmp_paz_path, tmp_pamt_path, bak_paz_path, bak_pamt_cur_path):
+            if os.path.isfile(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+        if created_backup and os.path.isfile(pamt_bak_path):
+            try:
+                os.remove(pamt_bak_path)
+            except OSError:
+                pass
+        raise
+
+
+def uninstall_append_paz_patch(group_dir: str) -> bool:
+    """Restore exact byte-for-byte vanilla 0.pamt and remove custom appended .paz.
+
+    Returns True only when vanilla 0.pamt was actually restored; returns False if not
+    installed or if a game update already replaced 0.pamt (after cleaning up stale files).
+    """
+    pamt_path = os.path.join(group_dir, "0.pamt")
+    pamt_bak_path = os.path.join(group_dir, PAMT_BACKUP_FILENAME)
+    append_state_path = os.path.join(group_dir, APPEND_STATE_FILENAME)
+
+    if not os.path.isfile(append_state_path) and not os.path.isfile(pamt_bak_path):
+        return False
+    if not os.path.isfile(append_state_path) or not os.path.isfile(pamt_bak_path):
+        for p in (pamt_bak_path, append_state_path):
+            if os.path.isfile(p):
+                os.remove(p)
+        return False
+
+    with open(append_state_path, "r", encoding="utf-8") as sf:
+        state = json.load(sf)
+
+    actual_bak_sha = sha256_file(pamt_bak_path)
+    if actual_bak_sha != state["vanilla_pamt_sha256"]:
+        raise RuntimeError(
+            f"0.pamt backup checksum mismatch: expected {state['vanilla_pamt_sha256']}, got {actual_bak_sha}"
+        )
+
+    restored = False
+    current_pamt_sha = sha256_file(pamt_path)
+    if current_pamt_sha == state.get("patched_pamt_sha256"):
+        with open(pamt_bak_path, "rb") as bf:
+            vanilla_pamt = bf.read()
+        tmp_pamt = pamt_path + ".restore_tmp"
+        with open(tmp_pamt, "wb") as tf:
+            tf.write(vanilla_pamt)
+        os.replace(tmp_pamt, pamt_path)
+        restored = True
+
+    custom_paz_path = os.path.join(group_dir, f"{state['custom_paz_id']}.paz")
+    if os.path.isfile(custom_paz_path):
+        os.remove(custom_paz_path)
+    os.remove(pamt_bak_path)
+    os.remove(append_state_path)
+    return restored

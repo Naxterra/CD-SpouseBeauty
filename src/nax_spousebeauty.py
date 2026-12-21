@@ -34,16 +34,29 @@ from enhance_textures import (
     enhance_head_specular,
     find_texconv,
 )
+from pac_codec import (
+    PAC_HEADER_SIZE,
+    pack_pac_to_target_size,
+    parse_pab_skeleton,
+    parse_pac,
+    serialize_pac,
+)
+from pac_gltf import export_pac_to_glb, import_glb_to_pac
 from pamt import FileEntry, PamtArchive
 from patcher import (
+    APPEND_STATE_FILENAME,
     BACKUP_BIN_FILENAME,
+    PAMT_BACKUP_FILENAME,
     STATE_FILENAME,
     ReplacementSpec,
+    apply_append_paz_patch,
     apply_inplace_patch,
     check_paz_writable,
     cleanup_stale_state,
     inspect_patch_state,
     sha256_bytes,
+    sha256_file,
+    uninstall_append_paz_patch,
     uninstall_inplace_patch,
 )
 from skeleton_patcher import (
@@ -365,8 +378,149 @@ def run_install(
     )
 
 
+def _load_vanilla_archive(group_dir: str) -> PamtArchive:
+    """Load PamtArchive from pristine 0.pamt.nax_beauty_bak when append-paz is active."""
+    pamt_path = os.path.join(group_dir, "0.pamt")
+    pamt_bak_path = os.path.join(group_dir, PAMT_BACKUP_FILENAME)
+    append_state_path = os.path.join(group_dir, APPEND_STATE_FILENAME)
+    if os.path.isfile(pamt_bak_path) and os.path.isfile(append_state_path):
+        try:
+            with open(append_state_path, "r", encoding="utf-8") as sf:
+                st = json.load(sf)
+            if sha256_file(pamt_path) == st.get("patched_pamt_sha256"):
+                return PamtArchive(group_dir, pamt_path=pamt_bak_path)
+        except (OSError, json.JSONDecodeError):
+            pass
+    return PamtArchive(group_dir)
+
+
+def _load_phw_skeleton(group_dir: str, arc: PamtArchive):
+    pab_entry = arc.find("character/model/1_pc/2_phw/phw_01.pab")
+    if pab_entry is None:
+        raise FileNotFoundError("Master female skeleton phw_01.pab not found in 0.pamt")
+    pab_comp = _read_vanilla_bytes(group_dir, arc, pab_entry)
+    pab_raw = (
+        lz4.block.decompress(pab_comp, uncompressed_size=pab_entry.uncompressed_size)
+        if pab_entry.compressed_size != pab_entry.uncompressed_size
+        else pab_comp
+    )
+    return parse_pab_skeleton(pab_raw)
+
+
+def run_export_pac(game_dir: str, vfs_path: str, out_glb: str) -> None:
+    group_dir = os.path.join(game_dir, "0009")
+    arc = _load_vanilla_archive(group_dir)
+    entry = arc.find(vfs_path)
+    if entry is None:
+        raise KeyError(f"VFS path not found in 0.pamt: {vfs_path}")
+    bones = _load_phw_skeleton(group_dir, arc)
+    bone_map = {b.bone_hash: b.name for b in bones}
+    raw_pac = _read_vanilla_bytes(group_dir, arc, entry)
+    pac = parse_pac(raw_pac, bone_map=bone_map)
+    export_pac_to_glb(pac, bones, out_glb)
+    lod0 = max(pac.lod_buffers, key=lambda b: b.chunk_index)
+    print(
+        f"Exported {entry.full_path} -> {out_glb} "
+        f"(submeshes={len(pac.submeshes)}, lod0_verts={len(lod0.vertices)}, "
+        f"lod0_tris={len(lod0.indices) // 3}, bones={len(pac.bone_hashes)}).",
+        flush=True,
+    )
+
+
+def run_import_pac(
+    game_dir: str,
+    glb_path: str,
+    target_vfs_path: str,
+    out_pac: str,
+    keep_cloth: bool = False,
+) -> None:
+    group_dir = os.path.join(game_dir, "0009")
+    arc = _load_vanilla_archive(group_dir)
+    entry = arc.find(target_vfs_path)
+    if entry is None:
+        raise KeyError(f"Target VFS path not found in 0.pamt: {target_vfs_path}")
+    bones = _load_phw_skeleton(group_dir, arc)
+    bone_map = {b.bone_hash: b.name for b in bones}
+    vanilla_raw = _read_vanilla_bytes(group_dir, arc, entry)
+    template_pac = parse_pac(vanilla_raw, bone_map=bone_map)
+    custom_pac = import_glb_to_pac(
+        glb_path,
+        bones,
+        template_pac=template_pac,
+        strip_cloth=not keep_cloth,
+    )
+    packed_uncomp = serialize_pac(custom_pac, exact_lz4_sizes=False, recompute_offsets=True)
+    exact_fit = (
+        pack_pac_to_target_size(custom_pac, entry.compressed_size)
+        if len(packed_uncomp) <= entry.uncompressed_size
+        else None
+    )
+    os.makedirs(os.path.dirname(os.path.abspath(out_pac)), exist_ok=True)
+    final_bytes = exact_fit if exact_fit is not None else packed_uncomp
+    with open(out_pac, "wb") as f:
+        f.write(final_bytes)
+    mode = "exact-size in-place (.paz only)" if exact_fit is not None else "append-.paz + 0.pamt fallback"
+    print(
+        f"Imported {glb_path} -> {out_pac} ({len(final_bytes)} B, vanilla slot={entry.compressed_size} B, "
+        f"uncompressed={len(packed_uncomp)} B vs vanilla usz={entry.uncompressed_size} B; patch mode: {mode}).",
+        flush=True,
+    )
+
+
+def run_install_pac(game_dir: str, pac_path: str, target_vfs_path: str) -> None:
+    group_dir = os.path.join(game_dir, "0009")
+    arc = _load_vanilla_archive(group_dir)
+    entry = arc.find(target_vfs_path)
+    if entry is None:
+        raise KeyError(f"Target VFS path not found in 0.pamt: {target_vfs_path}")
+    with open(pac_path, "rb") as f:
+        raw_bytes = f.read()
+
+    # Verify the custom .pac parses cleanly before touching any game archive
+    bones = _load_phw_skeleton(group_dir, arc)
+    bone_map = {b.bone_hash: b.name for b in bones}
+    custom_pac = parse_pac(raw_bytes, bone_map=bone_map)
+    uncomp_total = PAC_HEADER_SIZE + sum(usz for _, usz in custom_pac.chunk_slots)
+
+    # Prefer exact-size in-place .paz patching when uncompressed total fits vanilla usz
+    exact_bytes: bytes | None = None
+    if len(raw_bytes) == entry.compressed_size and uncomp_total <= entry.uncompressed_size:
+        exact_bytes = raw_bytes
+    elif uncomp_total <= entry.uncompressed_size:
+        exact_bytes = pack_pac_to_target_size(custom_pac, entry.compressed_size)
+
+    if exact_bytes is not None:
+        check_paz_writable(group_dir, [entry.paz_id])
+        apply_inplace_patch(
+            group_dir,
+            [
+                ReplacementSpec(
+                    vfs_path=entry.full_path,
+                    data=exact_bytes,
+                    flags=entry.flags,
+                    allow_compressed=True,
+                )
+            ],
+        )
+        print(
+            f"Installed {pac_path} in-place for {entry.full_path} ({len(exact_bytes)} B; 0.pamt untouched).",
+            flush=True,
+        )
+    else:
+        state = apply_append_paz_patch(
+            group_dir,
+            [(entry.full_path, raw_bytes, uncomp_total, entry.flags)],
+        )
+        print(
+            f"Installed {pac_path} via append-paz ({state['custom_paz_id']}.paz) for {entry.full_path} "
+            f"(csz={len(raw_bytes)} B, usz={uncomp_total} B; pristine 0.pamt backup saved).",
+            flush=True,
+        )
+
+
 def run_uninstall(game_dir: str) -> None:
     group_dir = os.path.join(game_dir, "0009")
+    reverted_append = uninstall_append_paz_patch(group_dir)
     info = inspect_patch_state(group_dir, check_hashes=True)
     if info["status"] in ("stale_game_update", "stale_corrupt"):
         cleanup_stale_state(group_dir)
@@ -376,8 +530,9 @@ def run_uninstall(game_dir: str) -> None:
             flush=True,
         )
         return
-    if uninstall_inplace_patch(group_dir):
-        print("Uninstalled Nax-SpouseBeauty and restored exact byte-for-byte vanilla .paz data.", flush=True)
+    reverted_inplace = uninstall_inplace_patch(group_dir)
+    if reverted_inplace or reverted_append:
+        print("Uninstalled Nax-SpouseBeauty and restored exact byte-for-byte vanilla archives.", flush=True)
     else:
         print("Nax-SpouseBeauty is not currently installed in this game directory.", flush=True)
 
@@ -389,9 +544,14 @@ def run_status(game_dir: str) -> None:
     if status == "not_installed":
         print("Status: NOT INSTALLED (vanilla).", flush=True)
     elif status == "installed":
+        pamt_note = (
+            f"0.pamt patched via append-paz ({info.get('append_count', 0)} custom asset(s))."
+            if info.get("pamt_modified")
+            else "0.pamt untouched."
+        )
         print(
             f"Status: INSTALLED (active) -> "
-            f"{info['active_count']}/{info['patched_count']} assets verified active; 0.pamt untouched.",
+            f"{info['active_count']}/{info['patched_count']} assets verified active; {pamt_note}",
             flush=True,
         )
     elif status == "stale_game_update":
@@ -421,6 +581,12 @@ def main() -> int:
     group.add_argument("--install", action="store_true", help="Build and install photorealistic female textures in-place")
     group.add_argument("--uninstall", action="store_true", help="Restore exact byte-for-byte vanilla .paz data")
     group.add_argument("--status", action="store_true", help="Show current installation status")
+    group.add_argument("--export-pac", metavar="VFS_PATH", help="Export a 2_phw .pac mesh to rigged glTF 2.0 (.glb)")
+    group.add_argument("--import-pac", metavar="GLB_PATH", help="Import a rigged .glb mesh back into a .pac file")
+    group.add_argument("--install-pac", metavar="PAC_PATH", help="Install a custom .pac mesh reversibly into 0009")
+    parser.add_argument("--target-pac", metavar="VFS_PATH", help="Target VFS .pac path for --import-pac or --install-pac")
+    parser.add_argument("--out", metavar="PATH", help="Output file path for --export-pac or --import-pac")
+    parser.add_argument("--keep-cloth", action="store_true", help="Preserve vanilla cloth flags on --import-pac")
     parser.add_argument("--workers", type=int, default=6, help="Parallel worker threads (default: 6)")
     parser.add_argument("--limit", type=int, default=0, help="Limit texture count (for quick smoke tests)")
     body_group = parser.add_mutually_exclusive_group()
@@ -440,6 +606,18 @@ def main() -> int:
         run_uninstall(args.game_dir)
     elif args.status:
         run_status(args.game_dir)
+    elif args.export_pac:
+        if not args.out:
+            parser.error("--export-pac requires --out <path.glb>")
+        run_export_pac(args.game_dir, args.export_pac, args.out)
+    elif args.import_pac:
+        if not args.target_pac or not args.out:
+            parser.error("--import-pac requires --target-pac <vfs_path> and --out <path.pac>")
+        run_import_pac(args.game_dir, args.import_pac, args.target_pac, args.out, keep_cloth=args.keep_cloth)
+    elif args.install_pac:
+        if not args.target_pac:
+            parser.error("--install-pac requires --target-pac <vfs_path>")
+        run_install_pac(args.game_dir, args.install_pac, args.target_pac)
     return 0
 
 

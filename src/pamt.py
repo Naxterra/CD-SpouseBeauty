@@ -81,9 +81,9 @@ def parse_trie_strtab(buf: bytes) -> Dict[int, str]:
 class PamtArchive:
     """In-memory representation of a single <group>/0.pamt manifest."""
 
-    def __init__(self, group_dir: str) -> None:
+    def __init__(self, group_dir: str, pamt_path: Optional[str] = None) -> None:
         self.group_dir = group_dir
-        self.pamt_path = os.path.join(group_dir, "0.pamt")
+        self.pamt_path = pamt_path if pamt_path is not None else os.path.join(group_dir, "0.pamt")
         with open(self.pamt_path, "rb") as f:
             self.raw = bytearray(f.read())
 
@@ -245,3 +245,19 @@ class PamtArchive:
                 info.paz_hash = ph
                 return
         raise KeyError(f"paz_id {paz_id} not found in {self.pamt_path}")
+
+    def add_paz_entry(self, paz_id: int, paz_hash: int, paz_size: int) -> None:
+        """Append a new 12-byte PazInfo record to the paz table and shift subsequent offsets."""
+        for info in self.paz_list:
+            if info.paz_id == paz_id:
+                self.update_paz_size(paz_id, paz_size, paz_hash)
+                return
+        insert_pos = self.paz_table_offset + len(self.paz_list) * 12
+        entry_bytes = struct.pack("<III", paz_id, paz_hash, paz_size)
+        self.raw[insert_pos:insert_pos] = entry_bytes
+        self.paz_list.append(PazInfo(paz_id, paz_hash, paz_size))
+        struct.pack_into("<I", self.raw, 4, len(self.paz_list))
+        self.dir_table_offset += 12
+        self.name_table_offset += 12
+        self.folder_table_offset += 12
+        self.file_table_offset += 12
