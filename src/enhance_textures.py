@@ -154,32 +154,33 @@ def enhance_face_diffuse(bgr: np.ndarray, upscale: int = 2) -> np.ndarray:
     # Soft-clip only extreme dark compression/capillary pits in the fine band; keep real pores crisp
     L_fine_clean = np.where(
         L_fine < -4.5,
-        -4.5 + (L_fine + 4.5) * 0.45,
-        L_fine * 1.14,
+        -4.5 + (L_fine + 4.5) * 0.40,
+        L_fine * 1.22,
     )
     L_fine_out = L_fine * (1.0 - skin_mask) + L_fine_clean * skin_mask
 
     # Clean mid-frequency muddy dark mottling without flattening macro form or fine pores
-    L_mid_clean = np.where(L_mid < 0.0, L_mid * 0.40, L_mid * 0.75)
+    L_mid_clean = np.where(L_mid < 0.0, L_mid * 0.34, L_mid * 0.72)
     L_mid_out = L_mid * (1.0 - skin_mask) + L_mid_clean * skin_mask
 
     L_clean = L_macro + L_mid_out + L_fine_out
 
-    # Subtle healthy shadow lift (+2.2) and under-eye de-bruising (+4.5) with zero concealer flatness
-    L_new = L_clean + skin_mask * 2.2 + undereye * 4.5
-    b_new = b_new + undereye * 1.2
+    # Healthy luminous shadow lift (+3.0) and under-eye brightening (+5.5) with zero concealer flatness
+    L_new = L_clean + skin_mask * 3.0 + undereye * 5.5
+    b_new = b_new + undereye * 1.4
 
-    # 3. Micro-pore relief over healed dark pits + razor-sharp eyes, brows, and lip definition
+    # 3. Micro-pore relief over healed dark pits + razor-sharp eyes, brows, and natural lip definition
     dark_pit = np.clip((-L_mid - 1.5) / 6.0, 0.0, 1.0) * skin_mask
     pores = _generate_micro_pores(h, w, seed=101)
-    L_new = L_new + pores * (1.3 * dark_pit + 0.65 * skin_mask)
+    L_new = L_new + pores * (1.35 * dark_pit + 0.72 * skin_mask)
 
     eye_brow = np.clip(eyes + brows, 0.0, 1.0)
     L_blur_eb = cv2.GaussianBlur(L_new, (5, 5), 1.1)
-    L_new = L_new + eye_brow * (L_new - L_blur_eb) * 0.65
+    L_new = L_new + eye_brow * (L_new - L_blur_eb) * 0.80
 
     L_blur_lip = cv2.GaussianBlur(L_new, (5, 5), 1.2)
-    L_new = L_new + lips * (L_new - L_blur_lip) * 0.25
+    L_new = L_new + lips * (L_new - L_blur_lip) * 0.38
+    a_new = a_new + lips * 2.2
 
     lab_out = np.stack(
         [
@@ -242,16 +243,16 @@ def enhance_face_normal(bgr: np.ndarray, upscale: int = 2) -> np.ndarray:
         c_fine = c - c_fine_lp
         c_mid = c_fine_lp - c_low
 
-        # Boost real fine micro-pores (+18%, soft-clipped) so light scatters crisply with zero butter-face
-        c_fine_soft = fine_limit * np.tanh((c_fine * 1.18) / fine_limit)
+        # Boost real fine micro-pores (+22%, soft-clipped) so light scatters crisply with zero butter-face
+        c_fine_soft = fine_limit * np.tanh((c_fine * 1.22) / fine_limit)
         c_fine_kept = c_fine * (1.0 - skin_zone) + c_fine_soft * skin_zone
 
-        # Dampen ONLY mid-frequency orange-peel bumps (1.5-6px) by 50% on skin
-        c_base = c_low + c_mid * (1.0 - 0.50 * skin_zone)
+        # Dampen ONLY mid-frequency orange-peel bumps (1.5-6px) by 55% on skin
+        c_base = c_low + c_mid * (1.0 - 0.55 * skin_zone)
 
-        # Gentler under-eye (~30%) and lip (~25%) softening strictly on mid/coarse bands
-        c_base = c_base * (1.0 - undereye * 0.30) + 128.0 * (undereye * 0.30)
-        c_base = c_base * (1.0 - lips * 0.25) + c_low * (lips * 0.25)
+        # Gentler under-eye (~35%) and lip (~28%) softening strictly on mid/coarse bands
+        c_base = c_base * (1.0 - undereye * 0.35) + 128.0 * (undereye * 0.35)
+        c_base = c_base * (1.0 - lips * 0.28) + c_low * (lips * 0.28)
 
         out[:, :, ch] = np.clip(c_base + c_fine_kept, 0.0, 255.0)
 
