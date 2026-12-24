@@ -2,12 +2,19 @@
 
 All notable changes to `Nax-SpouseBeauty` are documented in this file.
 
+## [2.0.0] - 2026-12-24
+
+### Added
+- Added 6 custom 3D tailored Witch and Heroine outfits (`Heroine #204 (U)`, `Heroine #180 (U)`, `Heroine #205 (U)`, `Heroine #170 (U)`, `Heroine #184 (U)`, and `Heroine #191 (U)`), 2 full-body `NoShrink0` armored-pauldron and cravat variants (`Heroine #161` and `Heroine #162`), and native `slot=49162` thigh-high stiletto boots (`Heroine #181` and `Heroine #182`).
+- Added an exact-size SHA-256-verified XOR-delta outfit pack engine (`src/outfit_patcher.py`, `assets/outfits_pack.naxp`) that patches all 80 custom outfit, prefab, and texture entries in-place without redistributing any raw game assets or requiring Blender on the user's PC.
+- Added `--outfits-only` and `--no-outfits` CLI flags to `src/nax_spousebeauty.py`.
+
+### Fixed
+- Preserved exact 128-byte Pearl Abyss DDS headers and lossless `flags=0x1` per-mip LZ4 Mip 0 compression across all custom outfit textures to eliminate vanilla texture and gloss bleed.
+- Calibrated all Obsidian Black and Oxblood-Crimson velvet and dark leather materials for harsh direct sunlight with strictly non-metallic matte cloth PBR (`M=0, G=8`).
+- Verified zero breast, sleeve, and wide-stance thigh penetration across rest, idle, walking stride, and breast deflection poses while keeping 100% real Pearl Abyss BC5U normal maps and 93-bone 6-influence rigging.
+
 ## [1.0.0] - 2026-12-22
 
 ### Added
-- Added photorealistic 4K adult female face diffuse, normal, and specular texture enhancement using highlight-safe DSLR tonal curves and CIELAB frequency separation while preserving unique NPC facial sculpts, skin tints, hairstyles, and makeup.
-- Added 4K female body diffuse, normal, and specular skin cleanup across torso and neckline maps.
-- Added idempotent adult female `2_phw` `.pabc` skeleton proportion adjustments with natural hourglass lower-body proportions and moderated bust scales that never double-stack across reinstalls.
-- Added a lossless `.pac` mesh parser/serializer and glTF 2.0 (`.glb`) export/import pipeline with `max_uncompressed_size` safety enforcement and append-`.paz` fallback.
-- Added a non-destructive in-place `.paz` patcher with SHA-256 backup verification, pre-flight `.paz` lock checking, game-update stale backup protection, and instant byte-for-byte uninstall.
-- Licensed under the Nax Source-Available License 1.1.
+- Initial public release with 205 highlight-safe DSLR 4K adult female face and body skin textures, 7 idempotent adult female hourglass `.pabc` skeleton variations, lossless `.pac`/`.glb` mesh pipeline, and exact-size in-place `.paz` patcher with SHA-256 rollback.

@@ -34,6 +34,7 @@ from enhance_textures import (
     enhance_head_specular,
     find_texconv,
 )
+from outfit_patcher import build_outfit_replacements, load_outfit_delta_pack
 from pac_codec import (
     PAC_HEADER_SIZE,
     pack_pac_to_target_size,
@@ -310,12 +311,18 @@ def build_body_pabc_replacements(group_dir: str, arc: PamtArchive) -> List[Repla
     return replacements
 
 
+def _default_outfit_pack_path() -> str:
+    return os.path.normpath(os.path.join(os.path.dirname(__file__), "..", "assets", "outfits_pack.naxp"))
+
+
 def run_install(
     game_dir: str,
     workers: int = 6,
     limit: int = 0,
     include_textures: bool = True,
     include_body: bool = True,
+    include_outfits: bool = True,
+    outfit_pack_path: str | None = None,
 ) -> None:
     group_dir = os.path.join(game_dir, "0009")
     prior = inspect_patch_state(group_dir, check_hashes=True)
@@ -330,6 +337,9 @@ def run_install(
     arc = PamtArchive(group_dir)
     replacements: List[ReplacementSpec] = []
 
+    pack_path = outfit_pack_path or _default_outfit_pack_path()
+    outfit_entries = load_outfit_delta_pack(pack_path) if (include_outfits and os.path.isfile(pack_path)) else []
+
     # Pre-flight check: verify all target .paz archives are writable before encoding textures
     tex_targets: List[Tuple[FileEntry, str]] = []
     if include_textures:
@@ -337,7 +347,12 @@ def run_install(
         if limit > 0:
             tex_targets = tex_targets[:limit]
     pabc_targets = discover_target_body_pabcs(arc) if include_body else []
-    target_paz_ids = [e.paz_id for e, _ in tex_targets] + [e.paz_id for e, _ in pabc_targets]
+    outfit_paz_ids = []
+    for oe in outfit_entries:
+        fe = arc.find(oe.vfs_path)
+        if fe is not None:
+            outfit_paz_ids.append(fe.paz_id)
+    target_paz_ids = [e.paz_id for e, _ in tex_targets] + [e.paz_id for e, _ in pabc_targets] + outfit_paz_ids
     if target_paz_ids:
         check_paz_writable(group_dir, target_paz_ids)
 
@@ -368,6 +383,17 @@ def run_install(
 
     if include_body:
         replacements.extend(build_body_pabc_replacements(group_dir, arc))
+
+    if outfit_entries:
+        def _read_outfit_vanilla(vfs_path: str) -> bytes:
+            fe = arc.find(vfs_path)
+            if fe is None:
+                raise KeyError(f"Outfit target VFS path not found in 0.pamt: {vfs_path}")
+            return _read_vanilla_bytes(group_dir, arc, fe)
+
+        outfit_specs = build_outfit_replacements(pack_path, _read_outfit_vanilla)
+        print(f"Built {len(outfit_specs)} custom 3D outfit & boot assets from {os.path.basename(pack_path)}.", flush=True)
+        replacements.extend(outfit_specs)
 
     print("Applying exact-size in-place patch (0009/0.pamt and meta/0.papgt untouched)...", flush=True)
     state = apply_inplace_patch(group_dir, replacements)
@@ -594,6 +620,9 @@ def main() -> int:
     body_group = parser.add_mutually_exclusive_group()
     body_group.add_argument("--no-body", action="store_true", help="Skip adult female body proportion .pabc patches")
     body_group.add_argument("--body-only", action="store_true", help="Patch only adult female body proportion .pabc files")
+    outfit_group = parser.add_mutually_exclusive_group()
+    outfit_group.add_argument("--no-outfits", action="store_true", help="Skip custom 3D Witch & Heroine outfits and stiletto boots")
+    outfit_group.add_argument("--outfits-only", action="store_true", help="Patch only custom 3D Witch & Heroine outfits and stiletto boots")
     args = parser.parse_args()
 
     if args.install:
@@ -601,8 +630,9 @@ def main() -> int:
             args.game_dir,
             workers=args.workers,
             limit=args.limit,
-            include_textures=not args.body_only,
-            include_body=not args.no_body,
+            include_textures=not (args.body_only or args.outfits_only),
+            include_body=(not args.no_body) and (not args.outfits_only),
+            include_outfits=(not args.no_outfits) and (not args.body_only),
         )
     elif args.uninstall:
         run_uninstall(args.game_dir)
