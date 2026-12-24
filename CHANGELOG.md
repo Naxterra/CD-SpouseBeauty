@@ -2,6 +2,13 @@
 
 All notable changes to `Nax-SpouseBeauty` are documented in this file.
 
+## [2.1.0] - 2026-12-24
+
+### Added
+- Added a standalone, zero-dependency Dark-Mode Windows GUI installer (`Nax-SpouseBeauty.exe`, native C++20 Win32 x64, statically linked) so players can double-click to install or uninstall with zero Python, zero PowerShell, zero Blender, and zero `texconv` required.
+- Auto-detects Crimson Desert from Steam registry and `libraryfolders.vdf` (with a Browse folder button), lets players toggle **4K Face & Body Textures**, **Hourglass Body Proportions**, and **Custom 3D Witch & Heroine Outfits + Stiletto Boots** independently, and restores exact byte-for-byte vanilla `.paz` archives on uninstall.
+- Added pre-built SHA-256-verified XOR-delta packs for all three components (`assets/textures_pack.naxp`, `assets/body_pack.naxp`, and `assets/outfits_pack.naxp`), installing all 292 verified assets in seconds while redistributing zero raw game files.
+
 ## [2.0.0] - 2026-12-24
 
 ### Added

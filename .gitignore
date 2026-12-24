@@ -1,4 +1,5 @@
 # Generated build, extraction, and staging directories
+build/
 work/
 staging/
 extracted/
