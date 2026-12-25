@@ -1,21 +1,8 @@
-Nax-SpouseBeauty v2.1.0 - One-Click Windows Installer + Custom 3D Witch & Heroine Outfits + 4K Skin & Hourglass Overhaul
+Nax-SpouseBeauty v2.1.1 - Pristine Vanilla Pack Rebuild + Mod Compatibility Mode
 
-HOW TO INSTALL (NO PYTHON OR POWERSHELL NEEDED):
-1. Close Crimson Desert completely.
-2. Extract Nax-SpouseBeauty-v2.1.0.zip anywhere.
-3. Double-click Nax-SpouseBeauty.exe.
-4. Confirm your Crimson Desert folder (auto-detected from Steam, or click Browse).
-5. Check the components you want and click "Install Selected" (takes a few seconds).
-6. To restore exact vanilla game files at any time, click "Uninstall (Restore Vanilla)".
+FIXED IN v2.1.1:
+- Fixed "Vanilla SHA-256 mismatch for character/texture/cd_phw_00_head_0001_sp.dds" on clean vanilla Steam installs by rebuilding all three delta packs (textures_pack.naxp, body_pack.naxp, outfits_pack.naxp) against 100% pristine Steam-verified vanilla 0009/*.paz archives.
+- Verified clean-slate live install of all 292/292 assets on pristine Steam vanilla Crimson Desert in ~11 seconds with 0009/0.pamt untouched.
 
-NEW IN v2.1.0:
-- Standalone Dark-Mode Windows GUI installer (Nax-SpouseBeauty.exe) with zero external dependencies (no Python, no PowerShell, no texconv, no Blender).
-- Selectable checkboxes for all 3 packs:
-  * 4K Photorealistic Face & Body Textures (205 maps)
-  * Hourglass Body Proportions (7 adult female .pabc profiles)
-  * Custom 3D Witch & Heroine Outfits + Stiletto Boots (80 assets)
-- Zero raw game files redistributed: all packs use SHA-256-verified XOR deltas applied strictly against your local vanilla 0009/*.paz archives, leaving 0009/0.pamt and meta/0.papgt 100% byte-for-byte vanilla.
-
-INCLUDED CUSTOM OUTFITS (Equip via Nax-SpouseJobs Ctrl+F2 -> Wardrobe):
-- Tops: Heroine #204 (U), Heroine #180 (U), Heroine #205 (U), Heroine #170 (U), Heroine #184 (U), Heroine #191 (U), Heroine #161, and Heroine #162.
-- Boots: Heroine #181 and Heroine #182 (native thigh-high stiletto boots).
+NEW IN v2.1.1:
+- Added "Skip individual files modified by other mods (recommended for mod compatibility)" checkbox in Nax-SpouseBeauty.exe (enabled by default). If you use another .paz mod such as Female Kliff that overrides a few textures, Nax-SpouseBeauty cleanly skips those overlapping files and installs everything else without aborting.

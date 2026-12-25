@@ -172,6 +172,48 @@ def test_native_exe_rejects_wrong_vanilla_hash_leaves_paz_untouched():
         assert open(os.path.join(game_dir, "0009", "1.paz"), "rb").read() == corrupt
 
 
+@pytest.mark.skipif(not os.path.isfile(EXE_PATH), reason="Nax-SpouseBeauty.exe not built")
+def test_native_exe_skip_conflicts_installs_clean_files_and_skips_modified():
+    vanilla_ok = b"VANILLA_OK_" + b"V" * 256
+    patched_ok = b"PATCHED_OK_" + b"P" * 256
+    vanilla_other = b"VANILLA_OTHER_" + b"O" * 256
+    other_mod = b"OTHER_MOD_FILE" + b"M" * 256
+    patched_other = b"PATCHED_OTHER_" + b"X" * 256
+
+    with tempfile.TemporaryDirectory() as td:
+        game_dir = os.path.join(td, "Game")
+        _build_synthetic_game(
+            game_dir,
+            [
+                ("character/texture", "clean", ".dds", 1, 1, vanilla_ok),
+                ("character/texture", "conflict", ".dds", 2, 1, other_mod),
+            ],
+        )
+        pack = os.path.join(td, "pack.naxp")
+        build_outfit_delta_pack(
+            [
+                ("character/texture/clean.dds", 1, vanilla_ok, patched_ok),
+                ("character/texture/conflict.dds", 1, vanilla_other, patched_other),
+            ],
+            pack,
+        )
+
+        r = subprocess.run(
+            [EXE_PATH, "--install", "--skip-conflicts", "--game-dir", game_dir, "--pack", pack],
+            capture_output=True,
+            text=True,
+        )
+        assert r.returncode == 0, r.stdout
+        assert "OK_INSTALLED=1 SKIPPED=1" in r.stdout
+        assert open(os.path.join(game_dir, "0009", "1.paz"), "rb").read() == patched_ok
+        assert open(os.path.join(game_dir, "0009", "2.paz"), "rb").read() == other_mod
+
+        r = subprocess.run([EXE_PATH, "--uninstall", "--game-dir", game_dir], capture_output=True, text=True)
+        assert r.returncode == 0 and "OK_UNINSTALLED=1" in r.stdout
+        assert open(os.path.join(game_dir, "0009", "1.paz"), "rb").read() == vanilla_ok
+        assert open(os.path.join(game_dir, "0009", "2.paz"), "rb").read() == other_mod
+
+
 @pytest.mark.skipif(
     not (os.path.isfile(EXE_PATH) and os.path.isfile(r"E:\Steam\steamapps\common\Crimson Desert\0009\0.pamt")),
     reason="Real game or executable not present",

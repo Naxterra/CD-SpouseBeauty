@@ -2,6 +2,15 @@
 
 All notable changes to `Nax-SpouseBeauty` are documented in this file.
 
+## [2.1.1] - 2026-12-25
+
+### Fixed
+- Rebuilt `assets/textures_pack.naxp`, `assets/body_pack.naxp`, and `assets/outfits_pack.naxp` from 100% pristine Steam-verified vanilla `0009/*.paz` files, fixing the `Vanilla SHA-256 mismatch for character/texture/cd_phw_00_head_0001_sp.dds` error reported on clean vanilla installs in `v2.1.0`.
+- Verified live clean-slate strict installation of all 292/292 assets on pristine Steam vanilla Crimson Desert with zero mismatches and zero modifications to `0009/0.pamt`.
+
+### Added
+- Added a **"Skip individual files modified by other mods"** compatibility checkbox (enabled by default in `Nax-SpouseBeauty.exe`, plus `--skip-conflicts` CLI flag) so players running other `.paz` mods (such as Female Kliff or skin packs) can install all non-conflicting assets cleanly while skipping modified overlapping files.
+
 ## [2.1.0] - 2026-12-24
 
 ### Added

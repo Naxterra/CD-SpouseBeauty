@@ -41,7 +41,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr const wchar_t* kAppTitle = L"Nax-SpouseBeauty v2.1.0 - Crimson Desert Installer";
+constexpr const wchar_t* kAppTitle = L"Nax-SpouseBeauty v2.1.1 - Crimson Desert Installer";
 constexpr const wchar_t* kWndClass = L"NaxSpouseBeautyInstallerWnd";
 
 constexpr int IDC_EDIT_DIR = 101;
@@ -49,6 +49,7 @@ constexpr int IDC_BTN_BROWSE = 102;
 constexpr int IDC_CHK_TEX = 103;
 constexpr int IDC_CHK_BODY = 104;
 constexpr int IDC_CHK_OUTFITS = 105;
+constexpr int IDC_CHK_SKIP_CONFLICTS = 112;
 constexpr int IDC_BTN_INSTALL = 106;
 constexpr int IDC_BTN_UNINSTALL = 107;
 constexpr int IDC_BTN_STATUS = 108;
@@ -129,6 +130,7 @@ struct AppState {
     HWND hChkTex = nullptr;
     HWND hChkBody = nullptr;
     HWND hChkOutfits = nullptr;
+    HWND hChkSkipConflicts = nullptr;
     HWND hBtnInstall = nullptr;
     HWND hBtnUninstall = nullptr;
     HWND hBtnStatus = nullptr;
@@ -163,6 +165,7 @@ struct AppState {
         EnableWindow(hChkTex, en && packTex.present());
         EnableWindow(hChkBody, en && packBody.present());
         EnableWindow(hChkOutfits, en && packOutfits.present());
+        EnableWindow(hChkSkipConflicts, en);
         EnableWindow(hBtnInstall, en);
         EnableWindow(hBtnUninstall, en);
         EnableWindow(hBtnStatus, en);
@@ -298,7 +301,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             int w = S(620);
             int y = pad;
 
-            HWND hTitle = CreateWindowW(L"STATIC", L"Nax-SpouseBeauty v2.1.0", WS_CHILD | WS_VISIBLE,
+            HWND hTitle = CreateWindowW(L"STATIC", L"Nax-SpouseBeauty v2.1.1", WS_CHILD | WS_VISIBLE,
                                         pad, y, w, S(28), hwnd, nullptr, nullptr, nullptr);
             SendMessageW(hTitle, WM_SETFONT, reinterpret_cast<WPARAM>(app->hFontTitle), TRUE);
             y += S(30);
@@ -371,7 +374,16 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SendMessageW(app->hChkOutfits, WM_SETFONT, reinterpret_cast<WPARAM>(app->hFontBody), TRUE);
             SendMessageW(app->hChkOutfits, BM_SETCHECK, app->packOutfits.present() ? BST_CHECKED : BST_UNCHECKED, 0);
             EnableWindow(app->hChkOutfits, app->packOutfits.present());
-            y += S(36);
+            y += S(28);
+
+            app->hChkSkipConflicts = CreateWindowW(
+                L"BUTTON",
+                L"Skip individual files modified by other mods (recommended for mod compatibility)",
+                WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, pad + S(8), y, w - S(16), S(24), hwnd,
+                ctrl_id(IDC_CHK_SKIP_CONFLICTS), nullptr, nullptr);
+            SendMessageW(app->hChkSkipConflicts, WM_SETFONT, reinterpret_cast<WPARAM>(app->hFontBody), TRUE);
+            SendMessageW(app->hChkSkipConflicts, BM_SETCHECK, BST_CHECKED, 0);
+            y += S(34);
 
             int btnW = S(196);
             int btnGap = S(16);
@@ -477,18 +489,26 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     MessageBoxW(hwnd, L"Please check at least one component to install.", kAppTitle, MB_ICONWARNING);
                     break;
                 }
+                bool skip_conflicts = (SendMessageW(app->hChkSkipConflicts, BM_GETCHECK, 0, 0) == BST_CHECKED);
                 app->append_log(L"Starting installation...");
-                app->start_worker([app, gdir, packs]() {
+                app->start_worker([app, gdir, packs, skip_conflicts]() {
                     try {
-                        size_t n = nax::install_packs(fs::path(gdir), packs, [app](int pct, const std::string& m) {
-                            auto* pl = new ProgressPayload{pct, m};
-                            PostMessageW(app->hwnd, WM_APP_PROGRESS, 0, reinterpret_cast<LPARAM>(pl));
-                        });
-                        auto* dl = new DonePayload{
-                            true,
-                            "Installation complete! " + std::to_string(n) +
-                                " assets installed safely (0.pamt untouched). You can now launch Crimson Desert.",
-                            true};
+                        auto res = nax::install_packs(
+                            fs::path(gdir), packs,
+                            [app](int pct, const std::string& m) {
+                                auto* pl = new ProgressPayload{pct, m};
+                                PostMessageW(app->hwnd, WM_APP_PROGRESS, 0, reinterpret_cast<LPARAM>(pl));
+                            },
+                            skip_conflicts);
+                        std::string msg =
+                            "Installation complete! " + std::to_string(res.installed) +
+                            " assets installed safely (0.pamt untouched).";
+                        if (res.skipped_conflicts > 0) {
+                            msg += " Skipped " + std::to_string(res.skipped_conflicts) +
+                                   " file(s) already modified by another mod.";
+                        }
+                        msg += " You can now launch Crimson Desert.";
+                        auto* dl = new DonePayload{true, msg, true};
                         PostMessageW(app->hwnd, WM_APP_DONE, 0, reinterpret_cast<LPARAM>(dl));
                     } catch (const std::exception& ex) {
                         auto* dl = new DonePayload{false, std::string("Install failed: ") + ex.what(), true};
@@ -568,12 +588,14 @@ int run_cli(int argc, LPWSTR* argv) {
     std::wstring game_dir;
     std::vector<fs::path> packs;
     std::wstring mode;
+    bool skip_conflicts = false;
 
     for (int i = 1; i < argc; ++i) {
         std::wstring a = argv[i];
         if (a == L"--install") mode = L"install";
         else if (a == L"--uninstall") mode = L"uninstall";
         else if (a == L"--status") mode = L"status";
+        else if (a == L"--skip-conflicts") skip_conflicts = true;
         else if (a == L"--game-dir" && i + 1 < argc) game_dir = argv[++i];
         else if (a == L"--pack" && i + 1 < argc) packs.emplace_back(argv[++i]);
     }
@@ -595,10 +617,14 @@ int run_cli(int argc, LPWSTR* argv) {
                     if (!p.empty()) packs.push_back(p);
                 }
             }
-            size_t n = nax::install_packs(fs::path(game_dir), packs, [](int pct, const std::string& m) {
-                write_cli_line("[" + std::to_string(pct) + "%] " + m);
-            });
-            write_cli_line("OK_INSTALLED=" + std::to_string(n));
+            auto res = nax::install_packs(
+                fs::path(game_dir), packs,
+                [](int pct, const std::string& m) {
+                    write_cli_line("[" + std::to_string(pct) + "%] " + m);
+                },
+                skip_conflicts);
+            write_cli_line("OK_INSTALLED=" + std::to_string(res.installed) +
+                           " SKIPPED=" + std::to_string(res.skipped_conflicts));
             return 0;
         } else if (mode == L"uninstall") {
             bool r = nax::uninstall_all(fs::path(game_dir), [](int pct, const std::string& m) {
@@ -642,7 +668,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
 
     AppState app;
     UINT dpi = GetDpiForSystem();
-    RECT rc{0, 0, scale_dpi(656, dpi), scale_dpi(540, dpi)};
+    RECT rc{0, 0, scale_dpi(656, dpi), scale_dpi(570, dpi)};
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     AdjustWindowRectExForDpi(&rc, style, FALSE, 0, dpi);
 

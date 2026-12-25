@@ -285,7 +285,7 @@ struct PamtArchive {
                 std::string full = folder.path.empty() ? (nm + ext) : (folder.path + "/" + nm + ext);
 
                 PamtFileEntry fe;
-                fe.index = idx;
+                fe.index = static_cast<uint32_t>(idx);
                 fe.full_path = full;
                 fe.paz_offset = off;
                 fe.compressed_size = csz;
@@ -732,10 +732,17 @@ inline InspectResult inspect_patch_state(const fs::path& group_dir, bool check_h
 
 using ProgressCallback = std::function<void(int percent, const std::string& message)>;
 
-inline size_t install_packs(
+struct InstallSummary {
+    size_t installed = 0;
+    size_t skipped_conflicts = 0;
+    std::vector<std::string> skipped_paths;
+};
+
+inline InstallSummary install_packs(
     const fs::path& game_dir,
     const std::vector<fs::path>& pack_paths,
-    const ProgressCallback& progress = nullptr
+    const ProgressCallback& progress = nullptr,
+    bool skip_conflicts = false
 ) {
     auto report = [&](int pct, const std::string& msg) {
         if (progress) progress(pct, msg);
@@ -796,12 +803,21 @@ inline size_t install_packs(
     std::vector<ResolvedJob> jobs;
     jobs.reserve(all_entries.size());
     std::unordered_set<uint16_t> target_paz_ids;
+    std::vector<std::string> skipped_paths;
     for (const auto& ne : all_entries) {
         const auto* fe = arc.find(ne.vfs_path);
         if (!fe) {
+            if (skip_conflicts) {
+                skipped_paths.push_back(ne.vfs_path);
+                continue;
+            }
             throw std::runtime_error("Target VFS path not found in 0.pamt: " + ne.vfs_path);
         }
         if (fe->compressed_size != ne.raw_size) {
+            if (skip_conflicts) {
+                skipped_paths.push_back(ne.vfs_path);
+                continue;
+            }
             throw std::runtime_error(
                 "Size mismatch in 0.pamt for " + ne.vfs_path + " (expected " +
                 std::to_string(ne.raw_size) + ", found " + std::to_string(fe->compressed_size) +
@@ -809,6 +825,9 @@ inline size_t install_packs(
         }
         jobs.push_back({&ne, fe});
         target_paz_ids.insert(fe->paz_id);
+    }
+    if (jobs.empty()) {
+        throw std::runtime_error("No compatible entries found in 0.pamt. Crimson Desert may have updated.");
     }
 
     report(14, "Verifying .paz archives are writable (game must be closed)...");
@@ -878,6 +897,10 @@ inline size_t install_packs(
             bool disk_known = (disk_sha == eit->second.vanilla_sha256) ||
                               (!eit->second.patched_sha256.empty() && disk_sha == eit->second.patched_sha256);
             if (!disk_known) {
+                if (skip_conflicts) {
+                    skipped_paths.push_back(ne->vfs_path);
+                    continue;
+                }
                 throw std::runtime_error(
                     "Unexpected on-disk bytes for " + ne->vfs_path +
                     " (modified externally by another mod or game update).");
@@ -893,7 +916,16 @@ inline size_t install_packs(
             vanilla = disk_bytes[i];
         }
 
-        auto patched = apply_naxp_entry(*ne, vanilla);
+        std::vector<uint8_t> patched;
+        try {
+            patched = apply_naxp_entry(*ne, vanilla);
+        } catch (const std::exception&) {
+            if (skip_conflicts) {
+                skipped_paths.push_back(ne->vfs_path);
+                continue;
+            }
+            throw;
+        }
         PreparedWrite pw;
         pw.paz_id = fe->paz_id;
         pw.paz_offset = fe->paz_offset;
@@ -907,6 +939,15 @@ inline size_t install_packs(
         prepared.push_back(std::move(pw));
     }
     if (existing_bak.is_open()) existing_bak.close();
+    if (prepared.empty()) {
+        throw std::runtime_error(
+            "All selected files mismatched vanilla SHA-256 (" + std::to_string(skipped_paths.size()) +
+            " skipped). Verify game files in Steam or check for a game update.");
+    }
+    if (!skipped_paths.empty()) {
+        report(76, "Skipped " + std::to_string(skipped_paths.size()) +
+                       " file(s) already modified by another mod (compatibility mode).");
+    }
 
     if (stale_prior) {
         report(77, "Discarding verified stale backup state (" + prior.reason + ")...");
@@ -1004,8 +1045,12 @@ inline size_t install_packs(
         throw;
     }
 
-    report(100, "Installed " + std::to_string(prepared.size()) + " assets cleanly. 0.pamt untouched.");
-    return prepared.size();
+    std::string done_msg = "Installed " + std::to_string(prepared.size()) + " assets cleanly. 0.pamt untouched.";
+    if (!skipped_paths.empty()) {
+        done_msg += " (" + std::to_string(skipped_paths.size()) + " conflicting file(s) skipped.)";
+    }
+    report(100, done_msg);
+    return InstallSummary{prepared.size(), skipped_paths.size(), std::move(skipped_paths)};
 }
 
 inline bool uninstall_all(const fs::path& game_dir, const ProgressCallback& progress = nullptr) {
